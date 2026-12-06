@@ -33,25 +33,29 @@ class OrderWatcherService : AccessibilityService() {
         @Volatile
         var instance: OrderWatcherService? = null
 
-        private const val FAST_RETRY_MS = 8L
+        private const val FAST_RETRY_MS = 4L
         private const val FAST_RETRY_WINDOW_MS = 900L
-        private const val RISE_WATCH_MS = 2L
-        private const val CLICK_COOLDOWN_MS = 12L
-        private const val OCR_INTERVAL_MS = 110L
-        private const val OCR_TURBO_INTERVAL_MS = 20L
+        private const val RISE_WATCH_MS = 1L
+        private const val CLICK_COOLDOWN_MS = 5L
+        private const val SAME_ORDER_RETRY_COOLDOWN_MS = 8L
+        private const val OCR_INTERVAL_MS = 90L
+        private const val OCR_TURBO_INTERVAL_MS = 12L
         // Ek order (popup) par fast retry limit
-        private const val MAX_TRIES_PER_POPUP = 4
-        // Swipe duration (ms): 26ms ultra-fast full swipe with multi-point path (first-try reliable on 60/90/120Hz)
-        private const val SWIPE_MS = 26L
+        private const val MAX_TRIES_PER_POPUP = 5
+        // Swipe duration (ms): 10ms ultra-fast full swipe (5ms action start + 10ms pickup)
+        private const val SWIPE_MS = 10L
 
         private val COUNTDOWN_STRIP_RE = Regex("accept\\s*in\\s*\\d+\\s*s?", RegexOption.IGNORE_CASE)
         private val ACCEPT_TAIL_RE = Regex("\\|\\s*(?:accept|confirm|take\\s+order).*$", RegexOption.IGNORE_CASE)
 
-        private const val VERIFY_INTERVAL_MS = 18L
-        private const val VERIFY_MAX_ATTEMPTS = 8
+        private const val VERIFY_INTERVAL_MS = 10L
+        private const val VERIFY_MAX_ATTEMPTS = 10
 
         private val ACCEPT_WORDS = listOf(
             "accept", "confirm", "take order", "accept order", "accept now"
+        )
+        private val ACCEPT_WORDS_COMPACT = listOf(
+            "accept", "confirm", "takeorder", "acceptorder", "acceptnow"
         )
     }
 
@@ -116,10 +120,10 @@ class OrderWatcherService : AccessibilityService() {
     private var lastActionAt = 0L
     private var lastSignature: String? = null
     private var lastOcrSignature: String? = null
-    private var turboOcrUntil = 0L
-    private var lastPreMatch: PreMatchEntry? = null
+    @Volatile private var turboOcrUntil = 0L
+    @Volatile private var lastPreMatch: PreMatchEntry? = null
 
-    private var verifyAttemptsLeft = 0
+    @Volatile private var verifyAttemptsLeft = 0
 
     // FIX: scan throttle + gesture overlap guard + debug spam guard
     private var lastScanAt = 0L
@@ -130,7 +134,7 @@ class OrderWatcherService : AccessibilityService() {
     }
     private val ocrLock = Any()
     @Volatile private var ocrBusy = false
-    private var lastOcrHeartbeat = 0L
+    @Volatile private var lastOcrHeartbeat = 0L
     private var ocrNoSupportShown = false
     @Volatile private var slideInFlightUntil = 0L
     private var lastReportMsg = ""
@@ -141,14 +145,35 @@ class OrderWatcherService : AccessibilityService() {
     private var ocrLastSeenAt = 0L
     private var swipeTry = 0
 
+    @Volatile private var canPerformGesturesCached = true
+    @Volatile private var lastCapRefreshUptime = 0L
+    @Volatile private var lastEventOcrKickAt = 0L
+
+    private fun refreshCachedCapabilities(force: Boolean = false): Boolean {
+        val now = SystemClock.uptimeMillis()
+        if (!force && now - lastCapRefreshUptime < 10_000L) {
+            return canPerformGesturesCached
+        }
+        val canGesture = try {
+            ((serviceInfo?.capabilities ?: 0) and AccessibilityServiceInfo.CAPABILITY_CAN_PERFORM_GESTURES) != 0
+        } catch (_: Exception) {
+            canPerformGesturesCached
+        }
+        canPerformGesturesCached = canGesture
+        lastCapRefreshUptime = now
+        return canGesture
+    }
+
     override fun onServiceConnected() {
         super.onServiceConnected()
         instance = this
         SwipeZone.service = this
         SwipeZone.ensureAutoCalibrated(applicationContext)
+        refreshCachedCapabilities(force = true)
         Thread {
             try {
                 AreaPrefs.prewarm(applicationContext)
+                PermissionManager.isEverythingReady(applicationContext)
                 ScreenOcrScanner.warmUp()
             } catch (_: Exception) {
             }
@@ -157,7 +182,7 @@ class OrderWatcherService : AccessibilityService() {
         showOnNotification()
         setStatus(if (PermissionManager.isEverythingReady(applicationContext) && !AreaPrefs.isPaused(applicationContext)) "READY" else "OFF")
         // OCR loop: screen ke PIXELS se text padhta hai (photo/screenshot/camera me dikhi screen bhi)
-        handler.postDelayed(ocrRunnable, 500L)
+        handler.postDelayed(ocrRunnable, 250L)
 
         // Sabhi settings ready hon to Floating Bubble khud-ba-khud ON kar do
         try {
@@ -177,7 +202,7 @@ class OrderWatcherService : AccessibilityService() {
         // SAHI SE mila hai ya nahi. Agar false hai to service chal to rahi hai
         // par touch kabhi nahi kar payegi.
         try {
-            val canGesture = ((serviceInfo?.capabilities ?: 0) and AccessibilityServiceInfo.CAPABILITY_CAN_PERFORM_GESTURES) != 0
+            val canGesture = refreshCachedCapabilities(force = true)
             val canRead = serviceInfo?.canRetrieveWindowContent == true
             reportDebug("Service connected.\ncanPerformGestures=$canGesture\ncanRetrieveWindowContent=$canRead")
             if (!canGesture) {
@@ -213,27 +238,40 @@ class OrderWatcherService : AccessibilityService() {
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event == null) return
         val evPkg = event.packageName?.toString()
-        if (isIgnoredPackage(evPkg)) return
-        if (evPkg == packageName) return
+        if (evPkg == packageName || isIgnoredPackage(evPkg)) return
         if (LicenseManager.isOwnUiOpening() && isOwnAppInForeground()) return
-        if (!PermissionManager.isEverythingReady(applicationContext)) {
-            if (!AreaPrefs.isPaused(applicationContext)) AreaPrefs.setPaused(applicationContext, true)
+        if (AreaPrefs.isPaused(applicationContext)) return
+        if (!PermissionManager.isEverythingReadyFast(applicationContext)) {
+            AreaPrefs.setPaused(applicationContext, true)
             return
         }
-        if (AreaPrefs.isPaused(applicationContext)) return
         if (UpdateManager.isRemoteKilled(applicationContext)) {
             stopServiceOnRemoteKill()
             return
         }
         if (!LicenseManager.isActive(applicationContext)) return
 
-        when (event.eventType) {
+        val evType = event.eventType
+        when (evType) {
             AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED,
             AccessibilityEvent.TYPE_WINDOWS_CHANGED,
             AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED,
             AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED,
-            AccessibilityEvent.TYPE_VIEW_FOCUSED -> scanNow(forceImmediate = true)
-            AccessibilityEvent.TYPE_VIEW_SCROLLED,
+            AccessibilityEvent.TYPE_VIEW_FOCUSED,
+            AccessibilityEvent.TYPE_VIEW_SCROLLED -> {
+                val acted = scanNow(forceImmediate = true)
+                if (!acted &&
+                    (evType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
+                        evType == AccessibilityEvent.TYPE_WINDOWS_CHANGED)
+                ) {
+                    val nowUp = SystemClock.uptimeMillis()
+                    turboOcrUntil = maxOf(turboOcrUntil, nowUp + 700L)
+                    if (!ocrBusy && nowUp - lastEventOcrKickAt >= 35L) {
+                        lastEventOcrKickAt = nowUp
+                        scheduleNextOcr(0L)
+                    }
+                }
+            }
             AccessibilityEvent.TYPE_VIEW_CLICKED -> scanNow(forceImmediate = false)
             else -> Unit
         }
@@ -255,26 +293,121 @@ class OrderWatcherService : AccessibilityService() {
             (raw.contains("km") && (raw.contains("₹") || raw.contains("rs") || raw.contains("india") || raw.contains("sector")))
     }
 
-    private fun scanNow(forceImmediate: Boolean = false) {
-        if (LicenseManager.isOwnUiOpening() && isOwnAppInForeground()) return
+    private fun inspectRootForOrder(root: AccessibilityNodeInfo, tNow: Long): Boolean {
+        try {
+            val pk = root.packageName?.toString()
+            if (isIgnoredPackage(pk)) return false
+
+            val texts = ArrayList<String>(24)
+            val acceptNodes = ArrayList<AccessibilityNodeInfo>(2)
+            collectOrderTree(root, texts, acceptNodes)
+            val screenText = texts.joinToString(" | ")
+
+            if (screenText.isBlank()) return false
+
+            // Order accept ho chuka ya trip chal rahi hai (Cash to Collect / End Trip / Drop at):
+            // yahan kabhi bhi match ya tap/swipe nahi karna
+            if (isTripDetailsScreen(screenText)) {
+                reportDebug("Ongoing trip screen - yaha touch band (order pehle hi uth chuka)")
+                return false
+            }
+
+            // Bottom/rising pre-read: agar card ka pickup/drop text dikh gaya ho (Accept slider
+            // poora aane se pehle bhi), to niche hi padh kar cache kar lo taaki upar aate hi 0ms swipe ho!
+            val hasAccept = acceptNodes.isNotEmpty() || screenHasAcceptWord(screenText)
+            if (!hasAccept && !looksLikeOrderCardText(screenText)) return false
+
+            val signature = computeCardSignature(pk, screenText)
+            val cached = lastPreMatch
+            val matched: Boolean
+            if (cached != null && cached.signature == signature && (tNow - cached.lastSeenUptime) < 3500L) {
+                matched = cached.matched
+                cached.lastSeenUptime = tNow
+            } else {
+                matched = AreaPrefs.matchesScreenText(applicationContext, screenText)
+                lastPreMatch = PreMatchEntry(
+                    signature = signature,
+                    matched = matched,
+                    firstSeenUptime = tNow,
+                    lastSeenUptime = tNow,
+                    lastSliderCenterY = -1f,
+                    lastSliderWidth = 0,
+                    stableFrames = 0
+                )
+                if (matched && !hasAccept) {
+                    // Card niche/animation me hi match ho gaya! Turant 1ms watch + turbo OCR chalao
+                    turboOcrUntil = maxOf(turboOcrUntil, tNow + 700L)
+                    startRiseWatch()
+                    setStatus("ORDER PRE-MATCHED")
+                }
+            }
+
+            if (!matched) {
+                if (hasAccept) {
+                    reportDebug(
+                        "Scan (${root.packageName}):\n\"${screenText.take(150)}\"\n-> NOT match"
+                    )
+                }
+                return false
+            }
+
+            if (!hasAccept) return false
+
+            val now = System.currentTimeMillis()
+            if (verifyAttemptsLeft > 0 && signature == lastSignature) {
+                return true
+            }
+
+            // <5ms Instant Action + 10ms Swipe: popup aate hi turant swipe maaro!
+            val isNewOrder = signature != lastSignature
+            if (isNewOrder) {
+                swipeTry = 0
+            }
+            val sameOrderCooldownOk = isNewOrder || (now - treeDoneAt >= SAME_ORDER_RETRY_COOLDOWN_MS)
+            if (sameOrderCooldownOk && (isNewOrder || now - lastActionAt >= CLICK_COOLDOWN_MS)) {
+                if (acceptFromNodes(acceptNodes) || findAndAccept(root)) {
+                    treeDoneAt = now
+                    lastSignature = signature
+                    lastActionAt = now
+                    riseWatchRunning = false
+                    turboOcrUntil = 0L
+                    startVerifyRetry()
+                    setStatus("ORDER UTHA RAHA")
+                    reportDebug("ORDER UTHA RAHA - 5ms TURBO 10ms swipe bheja")
+                    return true
+                } else {
+                    reportDebug("Accept control nahi mila - fast retry chal raha hai")
+                    startFastRetry()
+                }
+            }
+            return false
+        } catch (e: Exception) {
+            Log.e(TAG, "scan error", e)
+            return false
+        } finally {
+            try { root.recycle() } catch (_: Exception) {}
+        }
+    }
+
+    private fun scanNow(forceImmediate: Boolean = false): Boolean {
+        if (LicenseManager.isOwnUiOpening() && isOwnAppInForeground()) return false
+        if (AreaPrefs.isPaused(applicationContext)) return false
         if (UpdateManager.isRemoteKilled(applicationContext)) {
             stopServiceOnRemoteKill()
-            return
+            return false
         }
-        if (!LicenseManager.isActive(applicationContext)) return
-        if (!PermissionManager.isEverythingReady(applicationContext)) return
-        if (AreaPrefs.isPaused(applicationContext)) return
+        if (!LicenseManager.isActive(applicationContext)) return false
+        if (!PermissionManager.isEverythingReadyFast(applicationContext)) return false
 
         val tNow = SystemClock.uptimeMillis()
         val hasWarmMatch = lastPreMatch?.let { it.matched && (tNow - it.lastSeenUptime) < 1200L } == true
-        val minInterval = if (forceImmediate || hasWarmMatch) 0L else 8L
+        val minInterval = if (forceImmediate || hasWarmMatch) 0L else 4L
         if (minInterval > 0L && tNow - lastScanAt < minInterval) {
-            // Kabhi bhi event drop mat karo — 4ms me ek trailing scan schedule karo
             if (!pendingScanScheduled) {
                 pendingScanScheduled = true
-                handler.postDelayed(pendingScanRunnable, 4L)
+                handler.postDelayed(pendingScanRunnable, 2L)
             }
-            return
+            return false
         }
         if (pendingScanScheduled) {
             pendingScanScheduled = false
@@ -282,103 +415,26 @@ class OrderWatcherService : AccessibilityService() {
         }
         lastScanAt = tNow
 
-        val roots = currentRoots()
-        if (roots.isEmpty()) return
-
-        for (root in roots) {
-            try {
-                val pk = root.packageName?.toString()
-                if (isIgnoredPackage(pk)) continue
-
-                val texts = ArrayList<String>(24)
-                val acceptNodes = ArrayList<AccessibilityNodeInfo>(2)
-                collectOrderTree(root, texts, acceptNodes)
-                val screenText = texts.joinToString(" | ")
-
-                if (screenText.isBlank()) continue
-
-                // Order accept ho chuka ya trip chal rahi hai (Cash to Collect / End Trip / Drop at):
-                // yahan kabhi bhi match ya tap/swipe nahi karna
-                if (isTripDetailsScreen(screenText)) {
-                    reportDebug("Ongoing trip screen - yaha touch band (order pehle hi uth chuka)")
-                    continue
-                }
-
-                // Bottom/rising pre-read: agar card ka pickup/drop text dikh gaya ho (Accept slider
-                // poora aane se pehle bhi), to niche hi padh kar cache kar lo taaki upar aate hi 0ms swipe ho!
-                val hasAccept = acceptNodes.isNotEmpty() || screenHasAcceptWord(screenText)
-                if (!hasAccept && !looksLikeOrderCardText(screenText)) continue
-
-                val signature = computeCardSignature(pk, screenText)
-                val cached = lastPreMatch
-                val matched: Boolean
-                val entry: PreMatchEntry
-                if (cached != null && cached.signature == signature && (tNow - cached.lastSeenUptime) < 3500L) {
-                    matched = cached.matched
-                    cached.lastSeenUptime = tNow
-                    entry = cached
-                } else {
-                    matched = AreaPrefs.matchesScreenText(applicationContext, screenText)
-                    entry = PreMatchEntry(
-                        signature = signature,
-                        matched = matched,
-                        firstSeenUptime = tNow,
-                        lastSeenUptime = tNow,
-                        lastSliderCenterY = -1f,
-                        lastSliderWidth = 0,
-                        stableFrames = 0
-                    )
-                    lastPreMatch = entry
-                    if (matched && !hasAccept) {
-                        // Card niche/animation me hi match ho gaya! Turant fast watch chalao
-                        setStatus("ORDER PRE-MATCHED")
-                        startRiseWatch()
-                    }
-                }
-
-                if (!matched) {
-                    if (hasAccept) {
-                        reportDebug(
-                            "Scan (${root.packageName}):\n\"${screenText.take(150)}\"\n-> NOT match"
-                        )
-                    }
-                    continue
-                }
-
-                if (!hasAccept) continue
-
-                val now = System.currentTimeMillis()
-                if (verifyAttemptsLeft > 0 && signature == lastSignature) {
-                    continue
-                }
-
-                // 0ms Instant Swipe: popup aate hi ek bhi millisecond ruke bina turant swipe maaro!
-                val isNewOrder = signature != lastSignature
-                if (isNewOrder) {
-                    swipeTry = 0
-                }
-                val sameOrderCooldownOk = isNewOrder || (now - treeDoneAt > 60L)
-                if (sameOrderCooldownOk && (isNewOrder || now - lastActionAt >= CLICK_COOLDOWN_MS)) {
-                    if (acceptFromNodes(acceptNodes) || findAndAccept(root)) {
-                        treeDoneAt = now
-                        lastSignature = signature
-                        lastActionAt = now
-                        riseWatchRunning = false
-                        turboOcrUntil = 0L
-                        startVerifyRetry()
-                        setStatus("ORDER UTHA RAHA")
-                        reportDebug("ORDER UTHA RAHA - 0ms instant TURBO swipe bheja")
-                    } else {
-                        reportDebug("Accept control nahi mila - fast retry chal raha hai")
-                        startFastRetry()
-                    }
-                }
-            } catch (e: Exception) {
-                Log.e(TAG, "scan error", e)
-            } finally {
-                try { root.recycle() } catch (_: Exception) {}
+        // Fast-path: check active window FIRST without enumerating all windows via IPC
+        val activeRoot = try { rootInActiveWindow } catch (_: Exception) { null }
+        val activeWindowId = try { activeRoot?.windowId ?: -1 } catch (_: Exception) { -1 }
+        if (activeRoot != null) {
+            if (inspectRootForOrder(activeRoot, tNow)) {
+                return true
             }
         }
+
+        // Fallback: check overlay/split windows only if activeRoot didn't act
+        val extraRoots = currentExtraRoots(skipWindowId = activeWindowId)
+        for (i in extraRoots.indices) {
+            if (inspectRootForOrder(extraRoots[i], tNow)) {
+                for (j in (i + 1) until extraRoots.size) {
+                    try { extraRoots[j].recycle() } catch (_: Exception) {}
+                }
+                return true
+            }
+        }
+        return false
     }
 
     private val riseWatchRunnable = object : Runnable {
@@ -417,7 +473,7 @@ class OrderWatcherService : AccessibilityService() {
                 return
             }
             if (SystemClock.uptimeMillis() < slideInFlightUntil) {
-                handler.postDelayed(this, 10L)
+                handler.postDelayed(this, 4L)
                 return
             }
             if (verifyAttemptsLeft-- <= 0) {
@@ -523,6 +579,19 @@ class OrderWatcherService : AccessibilityService() {
         return softMarkers.count { raw.contains(it) } >= 2
     }
 
+    private fun compactAlphaNum(s: String): String {
+        val sb = StringBuilder(s.length)
+        for (i in 0 until s.length) {
+            val c = s[i]
+            if (c in 'a'..'z' || c in '0'..'9') {
+                sb.append(c)
+            } else if (c in 'A'..'Z') {
+                sb.append((c.code + 32).toChar())
+            }
+        }
+        return sb.toString()
+    }
+
     private fun screenHasAcceptWord(screenText: String): Boolean {
         val raw = screenText.lowercase()
         // If the target app has already moved to a missed/accepted state,
@@ -534,11 +603,33 @@ class OrderWatcherService : AccessibilityService() {
             return false
         }
 
-        val compact = raw.replace(Regex("[^a-z0-9]+"), "")
-        return ACCEPT_WORDS.any { word ->
-            raw.contains(word) ||
-                compact.contains(word.replace(Regex("[^a-z0-9]+"), ""))
+        for (word in ACCEPT_WORDS) {
+            if (raw.contains(word)) return true
         }
+        val compact = compactAlphaNum(raw)
+        for (cw in ACCEPT_WORDS_COMPACT) {
+            if (compact.contains(cw)) return true
+        }
+        return false
+    }
+
+    private fun currentExtraRoots(skipWindowId: Int): List<AccessibilityNodeInfo> {
+        val roots = ArrayList<AccessibilityNodeInfo>(4)
+        try {
+            windows?.asReversed()?.forEach { window ->
+                if (window.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD) return@forEach
+                if (skipWindowId != -1 && window.id == skipWindowId) return@forEach
+                window.root?.let { root ->
+                    if (isIgnoredPackage(root.packageName?.toString())) {
+                        try { root.recycle() } catch (_: Exception) {}
+                    } else {
+                        roots.add(root)
+                    }
+                }
+            }
+        } catch (_: Exception) {
+        }
+        return roots
     }
 
     private fun currentRoots(): List<AccessibilityNodeInfo> {
@@ -598,17 +689,26 @@ class OrderWatcherService : AccessibilityService() {
     private fun tryAcceptNode(node: AccessibilityNodeInfo): Boolean {
         if (SystemClock.uptimeMillis() < slideInFlightUntil) return false
 
+        val manualLocked = SwipeZone.isManualLocked(applicationContext)
+        val zone = SwipeZone.get(applicationContext)
+        if (manualLocked && zone != null) {
+            val nodeRect = Rect()
+            try { node.getBoundsInScreen(nodeRect) } catch (_: Exception) {}
+            val sameBand = nodeRect.isEmpty ||
+                kotlin.math.abs(zone.y - nodeRect.exactCenterY()) <= resources.displayMetrics.heightPixels * 0.24f
+            if (sameBand && slideGesture(0f, 0f, 0f, "MANUAL_ZONE")) return true
+        }
+
         val swiped = swipeAcceptControl(node)
         if (swiped) return true
 
         if (geometricSlideFromNode(node)) return true
-        val zone = SwipeZone.get(applicationContext)
         if (zone != null) {
             val nodeRect = Rect()
             try { node.getBoundsInScreen(nodeRect) } catch (_: Exception) {}
             // Dual-Porter safety: Zone fallback sirf tab jab matched Accept node ke paas hi ho
             val sameBand = nodeRect.isEmpty ||
-                kotlin.math.abs(zone.y - nodeRect.exactCenterY()) <= resources.displayMetrics.heightPixels * 0.14f
+                kotlin.math.abs(zone.y - nodeRect.exactCenterY()) <= resources.displayMetrics.heightPixels * 0.18f
             if (sameBand && slideGesture(0f, 0f, 0f, "ZONE")) return true
         }
 
@@ -621,11 +721,14 @@ class OrderWatcherService : AccessibilityService() {
     private fun isAcceptControlNode(node: AccessibilityNodeInfo): Boolean {
         val raw = nodeText(node).lowercase().trim()
         if (raw.isEmpty() || raw.contains("pickup") || raw.contains("drop")) return false
-        val compact = raw.replace(Regex("[^a-z0-9]+"), "")
-        return ACCEPT_WORDS.any { word ->
-            raw.contains(word) ||
-                compact.contains(word.replace(Regex("[^a-z0-9]+"), ""))
+        for (word in ACCEPT_WORDS) {
+            if (raw.contains(word)) return true
         }
+        val compact = compactAlphaNum(raw)
+        for (cw in ACCEPT_WORDS_COMPACT) {
+            if (compact.contains(cw)) return true
+        }
+        return false
     }
 
     private fun findAndAccept(node: AccessibilityNodeInfo?): Boolean {
@@ -696,9 +799,21 @@ class OrderWatcherService : AccessibilityService() {
         return if (SystemClock.uptimeMillis() < turboOcrUntil) OCR_TURBO_INTERVAL_MS else OCR_INTERVAL_MS
     }
 
+    private data class OcrSwipeAction(
+        val matchedSig: String,
+        val startX: Float,
+        val y: Float,
+        val endX: Float,
+        val label: String
+    )
+
     private fun runOcrOnce() {
         if (LicenseManager.isOwnUiOpening() || isOwnAppInForeground()) {
             scheduleNextOcr(350L)
+            return
+        }
+        if (AreaPrefs.isPaused(applicationContext)) {
+            scheduleNextOcr(400L)
             return
         }
         if (UpdateManager.isRemoteKilled(applicationContext)) {
@@ -706,10 +821,9 @@ class OrderWatcherService : AccessibilityService() {
             return
         }
         if (!LicenseManager.isActive(applicationContext) ||
-            !PermissionManager.isEverythingReady(applicationContext) ||
-            AreaPrefs.isPaused(applicationContext)
+            !PermissionManager.isEverythingReadyFast(applicationContext)
         ) {
-            scheduleNextOcr(500L)
+            scheduleNextOcr(400L)
             return
         }
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
@@ -720,58 +834,77 @@ class OrderWatcherService : AccessibilityService() {
             return
         }
         if (verifyAttemptsLeft > 0 ||
-            System.currentTimeMillis() - lastActionAt < 90L ||
+            System.currentTimeMillis() - lastActionAt < 45L ||
             SystemClock.uptimeMillis() < slideInFlightUntil
         ) {
-            scheduleNextOcr(25L)
+            scheduleNextOcr(12L)
             return
         }
         val pm = getSystemService(PowerManager::class.java)
         if (pm != null && !pm.isInteractive) {
-            scheduleNextOcr(600L)
+            scheduleNextOcr(500L)
             return
         }
 
         synchronized(ocrLock) {
             if (ocrBusy) {
-                scheduleNextOcr(25L)
+                scheduleNextOcr(12L)
                 return
             }
             ocrBusy = true
         }
+        val ignoreAboveY = DebugOverlay.occupiedBottomPx()
         ScreenOcrScanner.capture(this) { res, err ->
-            handler.post {
-                ocrBusy = false
-                if (res == null) {
+            if (res == null) {
+                handler.post {
+                    ocrBusy = false
                     val isRateLimited = err?.contains("error 3") == true
                     if (err != null && !isRateLimited) reportDebug("OCR: $err")
                     val turboActive = SystemClock.uptimeMillis() < turboOcrUntil
                     val delay = when {
-                        isRateLimited && turboActive -> 18L
-                        isRateLimited -> 28L
+                        isRateLimited && turboActive -> 10L
+                        isRateLimited -> 18L
                         else -> nextOcrDelayMs()
                     }
                     scheduleNextOcr(delay)
-                } else {
-                    try {
-                        handleOcr(res)
-                    } catch (e: Exception) {
-                        Log.e(TAG, "ocr handle error", e)
-                    } finally {
-                        try { res.bitmap.recycle() } catch (_: Exception) {}
-                        scheduleNextOcr(nextOcrDelayMs())
+                }
+            } else {
+                // Background thread par hi card match + pixel slider scan complete karo
+                // taaki main thread par sirf <1ms me dispatchGesture bheja ja sake!
+                var action: OcrSwipeAction? = null
+                var preMatchedEarly = false
+                try {
+                    val prep = prepareOcrAction(res, ignoreAboveY)
+                    action = prep.first
+                    preMatchedEarly = prep.second
+                } catch (e: Exception) {
+                    Log.e(TAG, "ocr prepare error", e)
+                } finally {
+                    try { res.bitmap.recycle() } catch (_: Exception) {}
+                }
+
+                handler.post {
+                    ocrBusy = false
+                    if (preMatchedEarly) {
+                        startRiseWatch()
+                        setStatus("ORDER PRE-MATCHED")
                     }
+                    if (action != null) {
+                        executePreparedOcrAction(action)
+                    }
+                    scheduleNextOcr(nextOcrDelayMs())
                 }
             }
         }
     }
 
-    private fun handleOcr(res: ScreenOcrScanner.Result) {
-        if (res.lines.isEmpty()) return
-        // Apna debug box screenshot me aata hai - uski lines ignore karo
-        val ignoreAboveY = DebugOverlay.occupiedBottomPx()
+    private fun prepareOcrAction(
+        res: ScreenOcrScanner.Result,
+        ignoreAboveY: Int
+    ): Pair<OcrSwipeAction?, Boolean> {
+        if (res.lines.isEmpty()) return null to false
         val lines = res.lines.filter { it.box.top >= ignoreAboveY }
-        if (lines.isEmpty()) return
+        if (lines.isEmpty()) return null to false
 
         val hb = SystemClock.uptimeMillis()
         if (hb - lastOcrHeartbeat > 3000L) {
@@ -779,14 +912,9 @@ class OrderWatcherService : AccessibilityService() {
             reportDebug("OCR chal raha hai: ${lines.size} lines padhi")
         }
 
-        // Dual-Porter / Split-Screen isolation: poora screen ek saath mat jodo!
-        // Sirf jis popup par "Accept" slider hai uske upar ka local card alag se padho,
-        // taaki neeche wale Porter ki ongoing trip padh kar upar wale dusre order par swipe na ho.
         val sortedLines = lines.sortedBy { it.box.top }
         val acceptCandidates = sortedLines.filter { isOcrAcceptCandidate(it.text) }
         if (acceptCandidates.isEmpty()) {
-            // Popup abhi chhota/rising hai aur Accept slider abhi text me nahi dikha ->
-            // tabhi OCR se Pickup/Drop padh kar pre-match kar lo!
             val earlyText = sortedLines.joinToString(" | ") { it.text }
             if (earlyText.isNotBlank() &&
                 !isTripDetailsScreen(earlyText) &&
@@ -795,12 +923,10 @@ class OrderWatcherService : AccessibilityService() {
             ) {
                 val earlySig = computeCardSignature("ocr", earlyText)
                 lastPreMatch = PreMatchEntry(earlySig, true, hb, hb, -1f, res.bitmap.width, 0)
-                turboOcrUntil = hb + 600L
-                startRiseWatch()
-                setStatus("ORDER PRE-MATCHED")
-                reportDebug("OCR: Chhota popup pehle hi match! Bada hote hi 20ms swipe hoga")
+                turboOcrUntil = hb + 700L
+                return null to true
             }
-            return
+            return null to false
         }
 
         var matchedCard: Triple<ScreenOcrScanner.Line, String, String>? = null
@@ -809,7 +935,6 @@ class OrderWatcherService : AccessibilityService() {
             val cardText = cardLines.joinToString(" | ") { it.text }
             if (cardText.isBlank()) continue
             if (isTripDetailsScreen(cardText)) {
-                reportDebug("OCR: Ongoing trip card - yaha touch nahi")
                 continue
             }
             val ocrSig = computeCardSignature("ocr", cardText)
@@ -825,50 +950,66 @@ class OrderWatcherService : AccessibilityService() {
             if (isMatch) {
                 matchedCard = Triple(candidate, cardText, ocrSig)
                 break
-            } else {
-                reportDebug("OCR: Accept mila par usi popup ka Pickup/Drop match NAHI\n${cardText.take(140)}")
             }
         }
-        val (acceptLine, _, matchedSig) = matchedCard ?: return
+        val (acceptLine, _, matchedSig) = matchedCard ?: return null to false
 
-        if (verifyAttemptsLeft > 0) return
-        val nowT = System.currentTimeMillis()
+        if (verifyAttemptsLeft > 0) return null to false
         val bmpW = res.bitmap.width.toFloat()
         val slider = ScreenOcrScanner.estimateSlider(res.bitmap, acceptLine.box)
 
-        if (matchedSig != lastOcrSignature || nowT - ocrLastSeenAt > 1800L) {
-            lastOcrSignature = matchedSig
-            ocrAttempts = 0 // naya order ya popup dubara aaya -> turant try 0
-            swipeTry = 0
-        }
-        ocrLastSeenAt = nowT
-        if (ocrAttempts >= MAX_TRIES_PER_POPUP) {
-            return
-        }
-        if (nowT - lastActionAt < CLICK_COOLDOWN_MS) return
-        if (SystemClock.uptimeMillis() < slideInFlightUntil) return
-
-        // 0ms Instant Swipe: OCR me Accept dikhte hi bina kisi wait ke turant swipe!
-        ocrAttempts++
-        val ok = if (slider != null && slider.width() >= bmpW * 0.35f) {
+        return if (slider != null && slider.width() >= bmpW * 0.35f) {
             val h = slider.height().toFloat()
             val thumbX = ScreenOcrScanner.findThumbCenterX(res.bitmap, slider)?.toFloat()
                 ?: (slider.left + maxOf(h * 0.55f, slider.width() * 0.14f))
-            slideGesture(
-                thumbX,
-                slider.exactCenterY(),
-                slider.right - h * 0.16f,
-                "SLIDER pixel se, try $ocrAttempts"
-            )
+            val endX = slider.right - h * 0.16f
+            val centerY = slider.exactCenterY()
+            SwipeZone.learnFromDetectedSlider(applicationContext, thumbX, endX, centerY)
+            OcrSwipeAction(
+                matchedSig = matchedSig,
+                startX = thumbX,
+                y = centerY,
+                endX = endX,
+                label = "SLIDER pixel se"
+            ) to false
         } else {
-            // Safed (>>) circle screen width ~20% par aur right end ~90% par hota hai
-            slideGesture(
-                bmpW * 0.20f,
-                acceptLine.box.exactCenterY(),
-                bmpW * 0.90f,
-                "TEXT-y se, try $ocrAttempts"
-            )
+            val zone = SwipeZone.get(applicationContext)
+            val useManual = SwipeZone.isManualLocked(applicationContext) &&
+                zone != null &&
+                kotlin.math.abs(zone.y - acceptLine.box.exactCenterY()) <= res.bitmap.height * 0.24f
+            val sx = if (useManual && zone != null) zone.startX else (zone?.startX ?: bmpW * 0.185f)
+            val ex = if (useManual && zone != null) zone.endX else (zone?.endX ?: bmpW * 0.90f)
+            val sy = if (useManual && zone != null) zone.y else acceptLine.box.exactCenterY()
+            OcrSwipeAction(
+                matchedSig = matchedSig,
+                startX = sx,
+                y = sy,
+                endX = ex,
+                label = if (useManual) "MANUAL-ZONE se" else "TEXT-y se"
+            ) to false
         }
+    }
+
+    private fun executePreparedOcrAction(action: OcrSwipeAction) {
+        if (verifyAttemptsLeft > 0) return
+        val nowT = System.currentTimeMillis()
+        if (action.matchedSig != lastOcrSignature || nowT - ocrLastSeenAt > 1800L) {
+            lastOcrSignature = action.matchedSig
+            ocrAttempts = 0
+            swipeTry = 0
+        }
+        ocrLastSeenAt = nowT
+        if (ocrAttempts >= MAX_TRIES_PER_POPUP) return
+        if (nowT - lastActionAt < CLICK_COOLDOWN_MS) return
+        if (SystemClock.uptimeMillis() < slideInFlightUntil) return
+
+        ocrAttempts++
+        val ok = slideGesture(
+            action.startX,
+            action.y,
+            action.endX,
+            "${action.label}, try $ocrAttempts"
+        )
         lastActionAt = System.currentTimeMillis()
         if (ok) {
             turboOcrUntil = 0L
@@ -949,8 +1090,16 @@ class OrderWatcherService : AccessibilityService() {
         val r = Rect()
         try { node.getBoundsInScreen(r) } catch (_: Exception) { return false }
         if (r.width() <= 0 || r.height() <= 0 || r.height() > 300) return false
-        val w = SwipeZone.getScreenDimensions(applicationContext).first.toFloat()
-        return slideGesture(w * 0.21f, r.exactCenterY(), w * 0.89f, "GEOM text=$r")
+        val (wInt, hInt) = SwipeZone.getScreenDimensions(applicationContext)
+        val w = wInt.toFloat()
+        val zone = SwipeZone.get(applicationContext)
+        val sx = zone?.startX ?: (w * 0.185f)
+        val ex = zone?.endX ?: (w * 0.90f)
+        val sy = if (SwipeZone.isManualLocked(applicationContext) && zone != null &&
+            kotlin.math.abs(zone.y - r.exactCenterY()) <= hInt * 0.24f
+        ) zone.y else r.exactCenterY()
+        SwipeZone.learnFromDetectedSlider(applicationContext, sx, ex, r.exactCenterY())
+        return slideGesture(sx, sy, ex, "GEOM text=$r")
     }
 
     private fun tapNodeCenter(node: AccessibilityNodeInfo): Boolean {
@@ -1002,7 +1151,11 @@ class OrderWatcherService : AccessibilityService() {
         if (endX <= startX + 80f) return false
 
         val info = "bounds=$bounds\nstart=${startX.toInt()},${y.toInt()}\nend=${endX.toInt()}\nthumb=${thumb?.let { "${it.centerX()},${it.centerY()}" } ?: "fallback"}"
-        return slideGesture(startX, y, endX, info)
+        val ok = slideGesture(startX, y, endX, info)
+        if (ok) {
+            SwipeZone.learnFromDetectedSlider(applicationContext, startX, endX, y)
+        }
+        return ok
     }
 
     private var swipeStyle = 0
@@ -1021,9 +1174,9 @@ class OrderWatcherService : AccessibilityService() {
             return true
         }
 
-        val dm = resources.displayMetrics
-        val maxX = dm.widthPixels.toFloat() - 1f
-        val maxY = dm.heightPixels.toFloat() - 1f
+        val (realW, realH) = SwipeZone.getScreenDimensions(applicationContext)
+        val maxX = realW.toFloat() - 1f
+        val maxY = realH.toFloat() - 1f
 
         val auto = y0 > 0f && endX0 > startX0 + 130f
         val startX: Float
@@ -1054,12 +1207,7 @@ class OrderWatcherService : AccessibilityService() {
 
         if (SystemClock.uptimeMillis() < slideInFlightUntil) return false
 
-        val canGesture = try {
-            ((serviceInfo?.capabilities ?: 0) and AccessibilityServiceInfo.CAPABILITY_CAN_PERFORM_GESTURES) != 0
-        } catch (_: Exception) {
-            false
-        }
-        if (!canGesture) {
+        if (!refreshCachedCapabilities()) {
             reportDebug("Gesture permission missing. Accessibility OFF karke ON karein.")
             return false
         }
@@ -1071,14 +1219,14 @@ class OrderWatcherService : AccessibilityService() {
         val t0 = SystemClock.uptimeMillis()
         val expectedMs = when (style) {
             0 -> SWIPE_MS
-            1 -> 34L
-            2 -> 42L
-            else -> 55L
+            1 -> 14L
+            2 -> 20L
+            else -> 28L
         }
-        slideInFlightUntil = t0 + expectedMs + 12L
+        slideInFlightUntil = t0 + expectedMs + 2L
 
         fun fin(ok: Boolean, what: String) {
-            slideInFlightUntil = SystemClock.uptimeMillis() + 2L
+            slideInFlightUntil = SystemClock.uptimeMillis() + 1L
             lastSwipeResult = "$tag ${if (ok) "DONE" else what}"
             reportDebug("SWIPE $lastSwipeResult ${SystemClock.uptimeMillis() - t0}ms\n$info")
             if (ok) {
@@ -1093,9 +1241,9 @@ class OrderWatcherService : AccessibilityService() {
             val path = Path().apply {
                 moveTo(startX, y)
                 lineTo(startX + 4f, y)
-                lineTo(startX + dx * 0.18f, y)
-                lineTo(startX + dx * 0.42f, y)
-                lineTo(startX + dx * 0.70f, y)
+                lineTo(startX + dx * 0.20f, y)
+                lineTo(startX + dx * 0.48f, y)
+                lineTo(startX + dx * 0.76f, y)
                 lineTo(endPos, y)
             }
             return dispatchGesture(
@@ -1110,53 +1258,15 @@ class OrderWatcherService : AccessibilityService() {
             )
         }
 
-        fun chain2(holdMs: Long, dragMs: Long, toX: Float): Boolean {
-            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return single(holdMs + dragMs, toX)
-            val endPos = toX.coerceAtMost(maxX)
-            val holdPath = Path().apply { moveTo(startX, y); lineTo(startX + 2f, y) }
-            val s1 = GestureDescription.StrokeDescription(holdPath, 0L, holdMs, true)
-            return dispatchGesture(
-                GestureDescription.Builder().addStroke(s1).build(),
-                object : GestureResultCallback() {
-                    override fun onCompleted(g: GestureDescription?) {
-                        val dragPath = Path().apply {
-                            moveTo(startX + 2f, y)
-                            lineTo(startX + (endPos - startX) * 0.40f, y)
-                            lineTo(endPos, y)
-                        }
-                        val s2 = s1.continueStroke(dragPath, 0L, dragMs, false)
-                        val ok2 = try {
-                            dispatchGesture(
-                                GestureDescription.Builder().addStroke(s2).build(),
-                                object : GestureResultCallback() {
-                                    override fun onCompleted(g2: GestureDescription?) { fin(true, "") }
-                                    override fun onCancelled(g2: GestureDescription?) { fin(false, "CANCELLED(drag)") }
-                                },
-                                null
-                            )
-                        } catch (e: Exception) { false }
-                        if (!ok2) fin(false, "REJECTED(drag)")
-                    }
-                    override fun onCancelled(g: GestureDescription?) { fin(false, "CANCELLED(hold)") }
-                },
-                null
-            )
-        }
-
         val dispatched = try {
-            when (style) {
-                0 -> single(SWIPE_MS, overshoot)
-                1 -> single(34L, overshoot)
-                2 -> chain2(8L, 34L, overshoot)
-                else -> single(55L, overshoot)
-            }
+            single(expectedMs, overshoot)
         } catch (e: Exception) {
             reportDebug("SWIPE exception: ${e.message}")
             false
         }
 
         if (dispatched) {
-            SwipeIndicator.animateSwipe(SWIPE_MS)
+            SwipeIndicator.animateSwipe(expectedMs)
         } else {
             slideInFlightUntil = 0L
             lastSwipeResult = "$tag REJECTED"
@@ -1267,9 +1377,21 @@ class OrderWatcherService : AccessibilityService() {
                 if (hint != null) append(hint)
             }.lowercase()
             if (!combined.contains("pickup") && !combined.contains("drop")) {
-                val compact = combined.replace(Regex("[^a-z0-9]+"), "")
-                val hit = ACCEPT_WORDS.any { word ->
-                    combined.contains(word) || compact.contains(word.replace(Regex("[^a-z0-9]+"), ""))
+                var hit = false
+                for (word in ACCEPT_WORDS) {
+                    if (combined.contains(word)) {
+                        hit = true
+                        break
+                    }
+                }
+                if (!hit) {
+                    val compact = compactAlphaNum(combined)
+                    for (cw in ACCEPT_WORDS_COMPACT) {
+                        if (compact.contains(cw)) {
+                            hit = true
+                            break
+                        }
+                    }
                 }
                 if (hit) acceptNodesOut.add(node)
             }

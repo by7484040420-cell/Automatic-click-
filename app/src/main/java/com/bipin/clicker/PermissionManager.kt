@@ -66,12 +66,32 @@ object PermissionManager {
         return FloatingBubbleService.isRunning
     }
 
+    @Volatile private var cachedReady: Boolean = false
+    @Volatile private var cachedReadyAtUptime: Long = 0L
+
+    fun invalidateReadyCache() {
+        cachedReadyAtUptime = 0L
+    }
+
     /** Sab kuch (Accessibility + Overlay + Notification + Battery Unrestricted) set hai ya nahi. */
-    fun isEverythingReady(context: Context): Boolean =
-        isAccessibilityServiceEnabled(context) &&
+    fun isEverythingReady(context: Context): Boolean {
+        val ready = isAccessibilityServiceEnabled(context) &&
             isOverlayPermissionGranted(context) &&
             isNotificationPermissionGranted(context) &&
             isBatteryOptimizationIgnored(context)
+        cachedReady = ready
+        cachedReadyAtUptime = android.os.SystemClock.uptimeMillis()
+        return ready
+    }
+
+    /** Hot-path check (0ms memory hit, refreshes every 1500ms) so accessibility events don't stall on 4 Binder IPCs. */
+    fun isEverythingReadyFast(context: Context): Boolean {
+        val now = android.os.SystemClock.uptimeMillis()
+        if (cachedReadyAtUptime > 0L && now - cachedReadyAtUptime < 1500L) {
+            return cachedReady
+        }
+        return isEverythingReady(context)
+    }
 
     fun missingSettingsList(context: Context): List<String> {
         val missing = mutableListOf<String>()

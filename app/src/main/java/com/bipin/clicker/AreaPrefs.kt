@@ -41,6 +41,8 @@ object AreaPrefs {
     @Volatile private var maxPickupKmCache: Float? = null
     @Volatile private var allowMissingKmCache: Boolean? = null
     @Volatile private var ordersAcceptedCache: Int? = null
+    @Volatile private var customLocalitiesCache: Map<String, List<String>>? = null
+    @Volatile private var verifiedCityKeysNormCache: Set<String>? = null
 
     private fun copySelections(src: Map<String, Set<String>>): Map<String, Set<String>> {
         val out = LinkedHashMap<String, Set<String>>()
@@ -111,7 +113,12 @@ object AreaPrefs {
     // ---------- User-added custom localities ----------
 
     fun getCustomLocalities(context: Context): Map<String, List<String>> {
-        val raw = prefs(context).getString(KEY_CUSTOM_JSON, null) ?: return emptyMap()
+        customLocalitiesCache?.let { return it }
+        val raw = prefs(context).getString(KEY_CUSTOM_JSON, null)
+        if (raw == null) {
+            customLocalitiesCache = emptyMap()
+            return emptyMap()
+        }
         val result = LinkedHashMap<String, List<String>>()
         try {
             val obj = JSONObject(raw)
@@ -122,6 +129,7 @@ object AreaPrefs {
                 result[city] = list
             }
         } catch (_: Exception) { }
+        customLocalitiesCache = result
         return result
     }
 
@@ -148,6 +156,7 @@ object AreaPrefs {
             if (k !in seen) { existing.add(loc); seen.add(k) }
         }
         current[cleanCity] = existing
+        customLocalitiesCache = current.mapValues { it.value.toList() }
 
         val obj = JSONObject()
         current.forEach { (c, list) -> obj.put(c, JSONArray(list)) }
@@ -162,6 +171,7 @@ object AreaPrefs {
         val cleanCity = city.trim()
         val current = getCustomLocalities(context).toMutableMap()
         if (current.remove(cleanCity) == null) return
+        customLocalitiesCache = current.mapValues { it.value.toList() }
 
         val obj = JSONObject()
         current.forEach { (c, list) -> obj.put(c, JSONArray(list)) }
@@ -256,6 +266,8 @@ object AreaPrefs {
         val kw = getPickupKeywords(app)
         getMaxPickupKm(app)
         isAllowPickupWhenKmMissing(app)
+        val custom = getCustomLocalities(app)
+        verifiedCityKeysNorm(app)
 
         fun warmMap(m: Map<String, Set<String>>) {
             for ((city, locs) in m) {
@@ -266,6 +278,9 @@ object AreaPrefs {
                 if (zone && locs.contains(ALL_MARKER)) {
                     zoneNames(app, cityNorm).forEach { wordRegex(normalize(it)) }
                     zonePins(app, cityNorm)
+                }
+                if (!isVerifiedCityKey(app, cityNorm)) {
+                    custom[city].orEmpty().forEach { wordRegex(normalize(it)) }
                 }
                 for (loc in locs) {
                     if (loc != ALL_MARKER) {
@@ -512,11 +527,18 @@ object AreaPrefs {
         return false
     }
 
+    private fun verifiedCityKeysNorm(context: Context): Set<String> {
+        verifiedCityKeysNormCache?.let { return it }
+        val keys = LocationRepository.loadVerifiedCities(context.applicationContext)
+            .keys.mapTo(HashSet()) { normalize(it) }
+        if (keys.isNotEmpty()) verifiedCityKeysNormCache = keys
+        return keys
+    }
+
     private fun isVerifiedCityKey(context: Context, cityNorm: String): Boolean {
         if (isZone(cityNorm)) return true
         if (CITY_ALIASES.containsKey(cityNorm)) return true
-        val verified = LocationRepository.loadVerifiedCities(context.applicationContext)
-        return verified.keys.any { normalize(it) == cityNorm }
+        return cityNorm in verifiedCityKeysNorm(context)
     }
 
     private fun localityMatches(text: String, locality: String): Boolean {

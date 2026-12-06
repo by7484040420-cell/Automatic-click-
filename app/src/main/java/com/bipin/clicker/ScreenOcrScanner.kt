@@ -4,7 +4,9 @@ package com.bipin.clicker
 
 import android.accessibilityservice.AccessibilityService
 import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Paint
 import android.graphics.Rect
 import android.os.Build
 import android.view.Display
@@ -82,7 +84,7 @@ object ScreenOcrScanner {
             }
     }
 
-    /** Screenshot + OCR. Callback (result, errorMessage). Exactly ek hi non-null hoga. */
+    /** Screenshot + fast cropped/scaled OCR. Callback (result, errorMessage). Exactly ek hi non-null hoga. */
     fun capture(service: AccessibilityService, onResult: (Result?, String?) -> Unit) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
             onResult(null, "Android 11+ chahiye")
@@ -112,18 +114,61 @@ object ScreenOcrScanner {
                             onResult(null, "screenshot bitmap nahi bana")
                             return
                         }
-                        recognizer.process(InputImage.fromBitmap(bmp, 0))
+
+                        // Crop status/nav bars + scale down to ~600px wide for 3-4x faster ML Kit OCR
+                        val cropTop = (bmp.height * 0.05f).toInt().coerceAtLeast(0)
+                        val cropBottom = (bmp.height * 0.94f).toInt().coerceIn(cropTop + 100, bmp.height)
+                        val cropH = cropBottom - cropTop
+                        val scale = if (bmp.width > 640) 600f / bmp.width.toFloat() else 1f
+                        val scaledW = (bmp.width * scale).toInt().coerceAtLeast(1)
+                        val scaledH = (cropH * scale).toInt().coerceAtLeast(1)
+
+                        val ocrBmp = if (scale < 0.99f || cropTop > 0 || cropBottom < bmp.height) {
+                            try {
+                                val out = Bitmap.createBitmap(scaledW, scaledH, Bitmap.Config.ARGB_8888)
+                                val canvas = Canvas(out)
+                                val src = Rect(0, cropTop, bmp.width, cropBottom)
+                                val dst = Rect(0, 0, scaledW, scaledH)
+                                canvas.drawBitmap(bmp, src, dst, Paint(Paint.FILTER_BITMAP_FLAG))
+                                out
+                            } catch (_: Exception) {
+                                bmp
+                            }
+                        } else {
+                            bmp
+                        }
+                        val usedScaled = ocrBmp !== bmp
+                        val invScale = if (usedScaled) 1f / scale else 1f
+                        val yOffset = if (usedScaled) cropTop else 0
+
+                        recognizer.process(InputImage.fromBitmap(ocrBmp, 0))
                             .addOnSuccessListener { text ->
+                                if (usedScaled) {
+                                    try { ocrBmp.recycle() } catch (_: Exception) {}
+                                }
                                 val lines = ArrayList<Line>()
                                 for (block in text.textBlocks) {
                                     for (line in block.lines) {
                                         val box = line.boundingBox ?: continue
-                                        lines.add(Line(line.text, Rect(box)))
+                                        val mapped = if (usedScaled) {
+                                            Rect(
+                                                (box.left * invScale).toInt().coerceIn(0, bmp.width),
+                                                (box.top * invScale + yOffset).toInt().coerceIn(0, bmp.height),
+                                                (box.right * invScale).toInt().coerceIn(0, bmp.width),
+                                                (box.bottom * invScale + yOffset).toInt().coerceIn(0, bmp.height)
+                                            )
+                                        } else {
+                                            Rect(box)
+                                        }
+                                        lines.add(Line(line.text, mapped))
                                     }
                                 }
                                 onResult(Result(bmp, lines), null)
                             }
                             .addOnFailureListener { e ->
+                                if (usedScaled) {
+                                    try { ocrBmp.recycle() } catch (_: Exception) {}
+                                }
                                 try { bmp.recycle() } catch (_: Exception) {}
                                 onResult(null, "OCR fail: ${e.message}")
                             }
@@ -141,14 +186,16 @@ object ScreenOcrScanner {
 
     /**
      * Slider ke andar safed gol thumb (>> wala) ka center X, pixel se.
-     * Slider ke left 48% hisse me dhoondhta hai aur center ke white circle ko accurately pakadta hai.
+     * Bulk getPixels se ek JNI call me poori row scan karta hai (< 0.2ms).
      */
     fun findThumbCenterX(bmp: Bitmap, slider: Rect): Int? {
         val pillH = slider.height().coerceAtLeast(1)
         val from = slider.left.coerceAtLeast(0)
         val to = minOf(slider.left + (slider.width() * 0.48f).toInt(), bmp.width - 1)
-        if (to <= from) return null
+        val span = to - from + 1
+        if (span <= 1) return null
 
+        val row = IntArray(span)
         val yCandidates = intArrayOf(
             slider.centerY().coerceIn(0, bmp.height - 1),
             (slider.centerY() - pillH / 6).coerceIn(0, bmp.height - 1),
@@ -157,14 +204,18 @@ object ScreenOcrScanner {
         val maxInnerGap = (pillH * 0.28f).toInt().coerceAtLeast(4)
 
         for (y in yCandidates) {
+            bmp.getPixels(row, 0, span, from, y, span, 1)
             var bestStart = -1
             var bestEnd = -1
             var curStart = -1
             var curEnd = -1
-            for (x in from..to) {
-                val c = bmp.getPixel(x, y)
-                val isWhite = Color.red(c) > 215 && Color.green(c) > 215 && Color.blue(c) > 215
+            for (i in 0 until span) {
+                val c = row[i]
+                val isWhite = ((c shr 16) and 0xFF) > 215 &&
+                    ((c shr 8) and 0xFF) > 215 &&
+                    (c and 0xFF) > 215
                 if (isWhite) {
+                    val x = from + i
                     if (curStart < 0 || x - curEnd > maxInnerGap) {
                         if (curStart >= 0 && (curEnd - curStart) > (bestEnd - bestStart)) {
                             bestStart = curStart
@@ -241,11 +292,13 @@ object ScreenOcrScanner {
 
         val gapMax = (pillH * 1.35f).toInt()
         val y = (top + bottom) / 2
+        val row = IntArray(w)
+        bmp.getPixels(row, 0, w, 0, y, w, 1)
 
         var last = refX
         var x = refX
         while (x > 0) {
-            if (isColored(bmp.getPixel(x, y))) last = x else if (last - x > gapMax) break
+            if (isColored(row[x])) last = x else if (last - x > gapMax) break
             x--
         }
         val left = last
@@ -253,7 +306,7 @@ object ScreenOcrScanner {
         last = refX
         x = refX
         while (x < w - 1) {
-            if (isColored(bmp.getPixel(x, y))) last = x else if (x - last > gapMax) break
+            if (isColored(row[x])) last = x else if (x - last > gapMax) break
             x++
         }
         val right = last

@@ -1,14 +1,15 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { playOrderSound } from '../lib/soundPlayer';
 import {
   autoCalibrateSwipeZone,
-  computeAutoSwipeZone,
   ensureAutoSwipeZoneCalibrated,
+  saveManualSwipeZone,
 } from '../lib/swipeZone';
 import type { SwipeZoneConfig } from '../types';
 
 interface SwipeZoneViewProps {
   onNotify: (message: string) => void;
+  onZoneUpdated?: () => void;
   onClose: () => void;
 }
 
@@ -27,30 +28,116 @@ const PHONE_PRESETS: PhonePreset[] = [
   { id: 'wide', label: 'Choda / Wide Phone', w: 430, h: 820, desc: '1440x2800 · Wide' },
 ];
 
-export const SwipeZoneView: React.FC<SwipeZoneViewProps> = ({ onNotify, onClose }) => {
+type DragMode = 'none' | 'start' | 'end' | 'line';
+
+export const SwipeZoneView: React.FC<SwipeZoneViewProps> = ({
+  onNotify,
+  onZoneUpdated,
+  onClose,
+}) => {
   const [selectedPreset, setSelectedPreset] = useState<PhonePreset>(PHONE_PRESETS[0]);
   const [zone, setZone] = useState<SwipeZoneConfig>(() => ensureAutoSwipeZoneCalibrated());
+  const [hasUnsavedEdit, setHasUnsavedEdit] = useState(false);
   const [testingOrbX, setTestingOrbX] = useState<number | null>(null);
   const [sliderDemoAccepted, setSliderDemoAccepted] = useState(false);
+
+  const previewRef = useRef<HTMLDivElement | null>(null);
+  const dragModeRef = useRef<DragMode>('none');
+
+  const clampZone = (next: SwipeZoneConfig): SwipeZoneConfig => {
+    const startX = Number(Math.max(5, Math.min(70, next.startX)).toFixed(1));
+    const endX = Number(Math.max(startX + 22, Math.min(96, next.endX)).toFixed(1));
+    const y = Number(Math.max(15, Math.min(88, next.y)).toFixed(1));
+    return {
+      startX,
+      endX,
+      y,
+      manual: true,
+    };
+  };
 
   const handleSelectPreset = (preset: PhonePreset) => {
     setSelectedPreset(preset);
     const autoZone = autoCalibrateSwipeZone(preset.w, preset.h);
     setZone(autoZone);
-    onNotify(`${preset.label} ke hisab se Swipe Zone khud fix ho gaya`);
+    setHasUnsavedEdit(false);
+    onZoneUpdated?.();
+    onNotify(`${preset.label} ke hisab se Swipe Zone auto-fix ho gaya`);
   };
 
   const handleAutoFix = () => {
     const autoZone = autoCalibrateSwipeZone(selectedPreset.w, selectedPreset.h);
     setZone(autoZone);
-    onNotify('Swipe Zone mobile screen ke hisab se auto-fix & save ho gaya');
+    setHasUnsavedEdit(false);
+    onZoneUpdated?.();
+    onNotify('Swipe Zone phone screen ke hisab se AUTO-FIX & save ho gaya');
+  };
+
+  const handleSaveManual = () => {
+    const saved = saveManualSwipeZone(zone);
+    setZone(saved);
+    setHasUnsavedEdit(false);
+    onZoneUpdated?.();
+    onNotify('Manual Swipe Zone SAVE ho gaya! Ab order isi line par swipe hoga.');
+  };
+
+  const handleNudgeY = (deltaPct: number) => {
+    setZone((prev) => clampZone({ ...prev, y: prev.y + deltaPct }));
+    setHasUnsavedEdit(true);
+  };
+
+  const updateFromPointer = (clientX: number, clientY: number, mode: DragMode) => {
+    const el = previewRef.current;
+    if (!el || mode === 'none') return;
+    const rect = el.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+
+    const pctX = ((clientX - rect.left) / rect.width) * 100;
+    const pctY = ((clientY - rect.top) / rect.height) * 100;
+
+    setZone((prev) => {
+      if (mode === 'start') {
+        return clampZone({ ...prev, startX: pctX, y: pctY });
+      }
+      if (mode === 'end') {
+        return clampZone({ ...prev, endX: pctX, y: pctY });
+      }
+      return clampZone({ ...prev, y: pctY });
+    });
+    setHasUnsavedEdit(true);
+  };
+
+  const handlePointerDown = (e: React.PointerEvent<HTMLElement>, mode: DragMode) => {
+    e.stopPropagation();
+    dragModeRef.current = mode;
+    try {
+      previewRef.current?.setPointerCapture(e.pointerId);
+    } catch {
+      // ignore if synthetic event
+    }
+    updateFromPointer(e.clientX, e.clientY, mode);
+  };
+
+  const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (dragModeRef.current === 'none') return;
+    updateFromPointer(e.clientX, e.clientY, dragModeRef.current);
+  };
+
+  const handlePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (dragModeRef.current === 'none') return;
+    dragModeRef.current = 'none';
+    try {
+      previewRef.current?.releasePointerCapture(e.pointerId);
+    } catch {
+      // ignore
+    }
   };
 
   const handleTest = () => {
     setSliderDemoAccepted(false);
     const start = zone.startX;
     const end = zone.endX;
-    const duration = 380;
+    const duration = 120;
     const startedAt = performance.now();
 
     const step = (now: number) => {
@@ -62,27 +149,37 @@ export const SwipeZoneView: React.FC<SwipeZoneViewProps> = ({ onNotify, onClose 
         setTestingOrbX(null);
         setSliderDemoAccepted(true);
         playOrderSound();
-        window.setTimeout(() => setSliderDemoAccepted(false), 1400);
+        window.setTimeout(() => setSliderDemoAccepted(false), 1200);
       }
     };
     requestAnimationFrame(step);
   };
-
-  const computedForPreset = computeAutoSwipeZone(selectedPreset.w, selectedPreset.h);
 
   return (
     <div className="mx-auto max-w-4xl px-4 py-6 sm:px-6">
       <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="font-display text-2xl font-bold text-white">
-            Auto-Fix Swipe Zone
+            Smart Auto + Manual Swipe Zone
           </h1>
           <p className="mt-1 text-sm text-[#9E9E9E]">
-            Kisi bhi size ke phone (chhota, bada, patla ya mota) par line khud apni sahi jagah fix ho jati hai — upar-neeche set karne ki zaroorat nahi.
+            App har phone ki size par khud auto-fix aur real slider se auto-learn karta hai. Agar kisi phone par line thodi upar-neeche ho, to green line ko haath se drag karke SAVE kar sakte hain.
           </p>
         </div>
-        <span className="font-mono-tabular rounded-lg bg-[#2E7D32]/25 px-3 py-1 text-xs font-semibold text-[#5AD278]">
-          AUTO-FIXED ✅
+        <span
+          className={`font-mono-tabular rounded-lg px-3 py-1 text-xs font-semibold ${
+            hasUnsavedEdit
+              ? 'bg-[#E65100]/25 text-[#FFB74D]'
+              : zone.manual
+                ? 'bg-[#1976D2]/25 text-[#64B5F6]'
+                : 'bg-[#2E7D32]/25 text-[#5AD278]'
+          }`}
+        >
+          {hasUnsavedEdit
+            ? 'UNSAVED (SAVE DABAYE)'
+            : zone.manual
+              ? 'MANUAL SAVED ✅'
+              : 'AUTO-FIXED ✅'}
         </span>
       </div>
 
@@ -105,14 +202,19 @@ export const SwipeZoneView: React.FC<SwipeZoneViewProps> = ({ onNotify, onClose 
       </div>
 
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
-        {/* Porter-style Popup Screen Preview */}
+        {/* Porter-style Popup Screen Preview with Interactive Drag */}
         <div className="lg:col-span-7">
           <div
+            ref={previewRef}
+            onPointerDown={(e) => handlePointerDown(e, 'line')}
+            onPointerMove={handlePointerMove}
+            onPointerUp={handlePointerUp}
+            onPointerCancel={handlePointerUp}
             style={{ aspectRatio: `${selectedPreset.w} / ${selectedPreset.h}` }}
-            className="relative mx-auto max-h-[560px] w-full max-w-[330px] select-none overflow-hidden rounded-3xl border border-white/15 bg-[#191C22] shadow-xl"
+            className="relative mx-auto max-h-[560px] w-full max-w-[330px] cursor-ns-resize touch-none select-none overflow-hidden rounded-3xl border border-white/15 bg-[#191C22] shadow-xl"
           >
             {/* Simulated Porter Popup anchored at top */}
-            <div className="m-3 mt-5 rounded-3xl bg-white p-3.5 text-[#1E293B] shadow-lg">
+            <div className="pointer-events-none m-3 mt-5 rounded-3xl bg-white p-3.5 text-[#1E293B] shadow-lg">
               <div className="rounded-2xl border border-slate-200 bg-slate-50 py-2.5 text-center shadow-sm">
                 <span className="font-display text-2xl font-extrabold text-slate-900">
                   ₹902
@@ -153,23 +255,47 @@ export const SwipeZoneView: React.FC<SwipeZoneViewProps> = ({ onNotify, onClose 
               </div>
             </div>
 
-            <div className="flex justify-center">
+            <div className="pointer-events-none flex justify-center">
               <span className="rounded-full bg-[#E11D48] px-4 py-1 text-[11px] font-bold text-white">
                 Skip X
               </span>
             </div>
 
-            {/* Auto-Fixed Green Swipe Line (Read-only, zero drag) */}
+            {/* Horizontal subtle guide crosshair */}
+            <div
+              style={{ top: `${zone.y}%` }}
+              className="pointer-events-none absolute inset-x-0 h-px bg-[#00DC5A]/40"
+            />
+
+            {/* Draggable Green Swipe Line */}
             <div
               style={{
                 left: `${zone.startX}%`,
                 width: `${zone.endX - zone.startX}%`,
                 top: `${zone.y}%`,
               }}
-              className="pointer-events-none absolute -translate-y-1/2"
+              onPointerDown={(e) => handlePointerDown(e, 'line')}
+              className="absolute -translate-y-1/2 cursor-grab active:cursor-grabbing"
             >
-              <div className="h-2.5 w-full rounded-full bg-[#00DC5A]/90 shadow" />
-              <div className="absolute -left-2 top-1/2 h-5 w-5 -translate-y-1/2 rounded-full border-2 border-white bg-[#00B446]" />
+              <div className="h-3 w-full rounded-full bg-[#00DC5A]/90 shadow" />
+
+              {/* Left Start Thumb Handle (>>) */}
+              <button
+                type="button"
+                aria-label="Drag swipe start"
+                onPointerDown={(e) => handlePointerDown(e, 'start')}
+                className="absolute -left-3 top-1/2 flex h-7 w-7 -translate-y-1/2 cursor-move items-center justify-center rounded-full border-2 border-white bg-[#00B446] text-xs font-bold text-white shadow"
+              >
+                »
+              </button>
+
+              {/* Right End Handle */}
+              <button
+                type="button"
+                aria-label="Drag swipe end"
+                onPointerDown={(e) => handlePointerDown(e, 'end')}
+                className="absolute -right-2.5 top-1/2 h-6 w-6 -translate-y-1/2 cursor-move rounded-full border-2 border-white bg-[#1976D2] shadow"
+              />
             </div>
 
             {/* Animated Swipe Test Orb */}
@@ -183,19 +309,22 @@ export const SwipeZoneView: React.FC<SwipeZoneViewProps> = ({ onNotify, onClose 
               />
             )}
           </div>
+          <p className="mt-2.5 text-center text-xs text-[#9E9E9E]">
+            Tip: Green line ya dono gol handles ko drag karke exact slider ke upar rakhein
+          </p>
         </div>
 
-        {/* Auto-Calibration Details */}
+        {/* Calibration Controls */}
         <div className="flex flex-col justify-between rounded-2xl border border-white/10 bg-[#1E1E1E] p-5 lg:col-span-5">
           <div>
             <h2 className="font-display text-base font-bold text-white">
-              Automatic Phone Calibration
+              Auto + Manual Calibration
             </h2>
             <p className="mt-1 text-xs text-[#9E9E9E]">
-              App khud mobile ki width, height aur aspect ratio dekh kar slider ki jagah set rakhta hai. Order aane par seedha swipe hota hai.
+              Har company ke chhote, bade, patle ya wide phone par kaam karta hai. Android app me Swipe Zone button dabane par live screen ke upar draggable editor khulta hai.
             </p>
 
-            <div className="mt-5 space-y-2.5 border-y border-white/10 py-4 text-sm">
+            <div className="mt-4 space-y-2.5 border-y border-white/10 py-4 text-sm">
               <div className="flex items-center justify-between">
                 <span className="text-[#9E9E9E]">Phone Profile</span>
                 <span className="font-mono-tabular font-semibold text-white">
@@ -205,38 +334,63 @@ export const SwipeZoneView: React.FC<SwipeZoneViewProps> = ({ onNotify, onClose 
               <div className="flex items-center justify-between">
                 <span className="text-[#9E9E9E]">Start X (Thumb »)</span>
                 <span className="font-mono-tabular font-semibold text-white">
-                  {computedForPreset.startX.toFixed(1)}%
+                  {zone.startX.toFixed(1)}%
                 </span>
               </div>
               <div className="flex items-center justify-between">
                 <span className="text-[#9E9E9E]">End X</span>
                 <span className="font-mono-tabular font-semibold text-white">
-                  {computedForPreset.endX.toFixed(1)}%
+                  {zone.endX.toFixed(1)}%
                 </span>
               </div>
               <div className="flex items-center justify-between">
-                <span className="text-[#9E9E9E]">Vertical Y (Auto)</span>
+                <span className="text-[#9E9E9E]">Vertical Y</span>
                 <span className="font-mono-tabular font-semibold text-[#5AD278]">
-                  {computedForPreset.y.toFixed(1)}%
+                  {zone.y.toFixed(1)}% ({zone.manual ? 'Manual' : 'Auto'})
                 </span>
               </div>
             </div>
+
+            {/* Fine Up/Down Nudge */}
+            <div className="mt-4 grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => handleNudgeY(-0.5)}
+                className="min-h-[40px] rounded-xl bg-[#2A2A2A] px-3 py-2 text-xs font-bold text-white hover:bg-[#363636]"
+              >
+                ▲ Thoda Upar
+              </button>
+              <button
+                type="button"
+                onClick={() => handleNudgeY(0.5)}
+                className="min-h-[40px] rounded-xl bg-[#2A2A2A] px-3 py-2 text-xs font-bold text-white hover:bg-[#363636]"
+              >
+                ▼ Thoda Neeche
+              </button>
+            </div>
           </div>
 
-          <div className="mt-6 grid grid-cols-2 gap-2.5">
+          <div className="mt-5 grid grid-cols-2 gap-2.5">
+            <button
+              type="button"
+              onClick={handleSaveManual}
+              className="min-h-[44px] rounded-xl bg-[#2E7D32] px-3 py-2.5 text-xs font-bold text-white hover:bg-[#1B5E20]"
+            >
+              SAVE MANUAL ✅
+            </button>
             <button
               type="button"
               onClick={handleAutoFix}
-              className="min-h-[44px] rounded-xl bg-[#43A047] px-3 py-2.5 text-xs font-bold text-white hover:bg-[#388E3C]"
+              className="min-h-[44px] rounded-xl bg-[#5E35B1] px-3 py-2.5 text-xs font-bold text-white hover:bg-[#512DA8]"
             >
-              AUTO-FIX & SAVE
+              AUTO-FIX
             </button>
             <button
               type="button"
               onClick={handleTest}
-              className="min-h-[44px] rounded-xl bg-[#1976D2] px-3 py-2.5 text-xs font-bold text-white hover:bg-[#1565C0]"
+              className="col-span-2 min-h-[44px] rounded-xl bg-[#1976D2] px-3 py-2.5 text-xs font-bold text-white hover:bg-[#1565C0]"
             >
-              TEST SWIPE
+              TEST SWIPE (10ms)
             </button>
             <button
               type="button"

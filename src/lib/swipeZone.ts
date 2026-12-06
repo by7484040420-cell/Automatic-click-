@@ -1,16 +1,18 @@
 import type { SwipeZoneConfig } from '../types';
 
 const SWIPE_ZONE_KEY = 'clicker_swipe_zone';
-const AUTO_ZONE_VERSION = 2;
+const AUTO_ZONE_VERSION = 4;
 
 export const DEFAULT_SWIPE_ZONE: SwipeZoneConfig = {
-  startX: 16.5,
+  startX: 18.5,
   endX: 90.0,
-  y: 43.1,
+  y: 43.2,
+  manual: false,
 };
 
 interface StoredSwipeZone extends SwipeZoneConfig {
   ver?: number;
+  manual?: boolean;
 }
 
 export function computeAutoSwipeZone(width?: number, height?: number): SwipeZoneConfig {
@@ -33,24 +35,36 @@ export function computeAutoSwipeZone(width?: number, height?: number): SwipeZone
   if (isWideTablet) {
     const cardW = Math.min(w * 0.92, 440);
     const cardLeft = (w - cardW) / 2;
-    startX = ((cardLeft + cardW * 0.155) / w) * 100;
-    endX = ((cardLeft + cardW * 0.92) / w) * 100;
+    startX = ((cardLeft + cardW * 0.18) / w) * 100;
+    endX = ((cardLeft + cardW * 0.91) / w) * 100;
   } else {
-    startX = Math.max(14.5, Math.min(18.5, (60 / w) * 100));
-    endX = Math.max(87.0, Math.min(91.0, ((w - 36) / w) * 100));
+    const cardMargin = 14;
+    const cardW = Math.max(w * 0.85, w - 2 * cardMargin);
+    startX = Math.max(14.0, Math.min(24.0, ((cardMargin + cardW * 0.185) / w) * 100));
+    endX = Math.max(86.0, Math.min(92.0, ((w - cardMargin - cardW * 0.065) / w) * 100));
   }
 
   const minSide = Math.min(w, h);
   const maxSide = Math.max(w, h);
   const aspect = maxSide / Math.max(1, minSide);
-  const dpBasedY = (346 / h) * 100;
-  const ratioBasedY = aspect >= 2.0 ? 43.0 : aspect >= 1.85 ? 44.5 : 48.0;
-  const y = Math.max(40.0, Math.min(55.0, (dpBasedY + ratioBasedY) * 0.5));
+  const statusBarDp = 28;
+  const narrowShiftDp = w < 355 ? 18 : 0;
+  const dpBasedY = ((318 + statusBarDp + narrowShiftDp) / h) * 100;
+  const ratioBasedY =
+    aspect >= 2.1
+      ? 41.5
+      : aspect >= 1.95
+        ? 43.5
+        : aspect >= 1.8
+          ? 46.0
+          : 50.0;
+  const y = Math.max(34.0, Math.min(64.0, (dpBasedY + ratioBasedY) * 0.5));
 
   return {
     startX: Number(startX.toFixed(1)),
     endX: Number(endX.toFixed(1)),
     y: Number(y.toFixed(1)),
+    manual: false,
   };
 }
 
@@ -69,6 +83,7 @@ export function getSavedSwipeZone(): SwipeZoneConfig | null {
         startX: parsed.startX,
         endX: parsed.endX,
         y: parsed.y,
+        manual: Boolean(parsed.manual),
       };
     }
     return null;
@@ -81,9 +96,33 @@ export function isSwipeZoneSet(): boolean {
   return getSavedSwipeZone() !== null;
 }
 
+export function isManualSwipeZone(): boolean {
+  return Boolean(getSavedSwipeZone()?.manual);
+}
+
 export function saveSwipeZone(zone: SwipeZoneConfig): void {
-  const payload: StoredSwipeZone = { ...zone, ver: AUTO_ZONE_VERSION };
+  const payload: StoredSwipeZone = {
+    startX: Number(zone.startX.toFixed(1)),
+    endX: Number(zone.endX.toFixed(1)),
+    y: Number(zone.y.toFixed(1)),
+    manual: Boolean(zone.manual),
+    ver: AUTO_ZONE_VERSION,
+  };
   localStorage.setItem(SWIPE_ZONE_KEY, JSON.stringify(payload));
+}
+
+export function saveManualSwipeZone(zone: SwipeZoneConfig): SwipeZoneConfig {
+  const startX = Math.max(5, Math.min(72, zone.startX));
+  const endX = Math.max(startX + 22, Math.min(96, zone.endX));
+  const y = Math.max(15, Math.min(88, zone.y));
+  const clean: SwipeZoneConfig = {
+    startX: Number(startX.toFixed(1)),
+    endX: Number(endX.toFixed(1)),
+    y: Number(y.toFixed(1)),
+    manual: true,
+  };
+  saveSwipeZone(clean);
+  return clean;
 }
 
 export function autoCalibrateSwipeZone(width?: number, height?: number): SwipeZoneConfig {

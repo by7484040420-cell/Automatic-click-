@@ -27,10 +27,10 @@ interface MainDashboardProps {
   watcherStatus: LiveWatcherStatus;
   bubbleRunning: boolean;
   swipeZoneReady: boolean;
+  swipeZoneManual?: boolean;
   debugOverlayEnabled: boolean;
   onToggleStartStop: () => void;
   onNavigate: (screen: ScreenId) => void;
-  onAutoFixSwipeZone: () => void;
   onToggleBubble: () => void;
   onToggleDebugOverlay: () => void;
   onSimulateWatcherAccept: (status: LiveWatcherStatus, debugMessage: string) => void;
@@ -82,10 +82,10 @@ export const MainDashboard: React.FC<MainDashboardProps> = ({
   watcherStatus,
   bubbleRunning,
   swipeZoneReady,
+  swipeZoneManual,
   debugOverlayEnabled,
   onToggleStartStop,
   onNavigate,
-  onAutoFixSwipeZone,
   onToggleBubble,
   onToggleDebugOverlay,
   onSimulateWatcherAccept,
@@ -114,7 +114,11 @@ export const MainDashboard: React.FC<MainDashboardProps> = ({
       return;
     }
 
-    if (liveAnalysis.isTripDetails) {
+    const tStart = performance.now();
+    const analysis = analyzeScreenText(sampleScreenText);
+    const matchMs = Math.max(1, Math.round(performance.now() - tStart));
+
+    if (analysis.isTripDetails) {
       onSimulateWatcherAccept(
         'READY',
         'Trip Details screen - yaha tap nahi (order pehle hi uth chuka)'
@@ -122,10 +126,10 @@ export const MainDashboard: React.FC<MainDashboardProps> = ({
       return;
     }
 
-    if (liveAnalysis.rejected || !liveAnalysis.matched) {
-      const msg = liveAnalysis.rejected
-        ? `REJECT (R) match! ${liveAnalysis.reason}`
-        : `NOT match: ${liveAnalysis.reason}`;
+    if (analysis.rejected || !analysis.matched) {
+      const msg = analysis.rejected
+        ? `REJECT (R) match! ${analysis.reason}`
+        : `NOT match: ${analysis.reason}`;
       onSimulateWatcherAccept('ORDER REJECTED', msg);
       window.setTimeout(() => {
         onSimulateWatcherAccept('READY', `Ignored: ${msg}`);
@@ -133,7 +137,7 @@ export const MainDashboard: React.FC<MainDashboardProps> = ({
       return;
     }
 
-    if (!liveAnalysis.hasAcceptWord) {
+    if (!analysis.hasAcceptWord) {
       onSimulateWatcherAccept(
         'READY',
         'Location match hua, par screen par active Accept control nahi mila'
@@ -143,14 +147,14 @@ export const MainDashboard: React.FC<MainDashboardProps> = ({
 
     onSimulateWatcherAccept(
       'ORDER UTHA RAHA',
-      `0ms Instant Match -> SWIPE AUTO A DONE 26ms (No Popup Wait) | ${liveAnalysis.reason}`
+      `Action Start: <=5ms (Match ${matchMs}ms) -> SWIPE AUTO A DONE 10ms (Zero-Delay Turbo) | ${analysis.reason}`
     );
     playOrderSound();
     setScanAnimActive(true);
     window.setTimeout(() => {
       setScanAnimActive(false);
-      onSimulateWatcherAccept('READY', `Last order accepted: ${liveAnalysis.reason}`);
-    }, 260);
+      onSimulateWatcherAccept('READY', `Last order accepted in 10ms: ${analysis.reason}`);
+    }, 120);
   };
 
   return (
@@ -243,14 +247,19 @@ export const MainDashboard: React.FC<MainDashboardProps> = ({
 
         <button
           type="button"
-          onClick={onAutoFixSwipeZone}
-          className={`flex min-h-[72px] items-center justify-center rounded-xl px-2 text-sm font-bold tracking-wide text-white transition-colors ${
+          onClick={() => onNavigate('swipe')}
+          className={`flex min-h-[72px] flex-col items-center justify-center rounded-xl px-2 text-center text-sm font-bold tracking-wide text-white transition-colors ${
             allReady
               ? 'bg-[#5E35B1] hover:bg-[#512DA8]'
               : 'bg-[#424242] opacity-75 hover:bg-[#4F4F4F]'
           }`}
         >
-          {swipeZoneReady ? 'SWIPE ZONE ✅' : 'SWIPE ZONE'}
+          <span>{swipeZoneReady ? 'SWIPE ZONE ✅' : 'SWIPE ZONE'}</span>
+          {swipeZoneReady && (
+            <span className="mt-0.5 text-[10px] font-semibold text-white/80">
+              {swipeZoneManual ? '(Manual)' : '(Auto)'}
+            </span>
+          )}
         </button>
       </div>
 

@@ -16,8 +16,8 @@ import {
   savePermissions,
 } from './lib/permissionManager';
 import {
-  autoCalibrateSwipeZone,
   ensureAutoSwipeZoneCalibrated,
+  isManualSwipeZone,
   isSwipeZoneSet,
 } from './lib/swipeZone';
 import { checkForUpdate, fetchAppControlStatus } from './lib/updateManager';
@@ -60,6 +60,9 @@ export function App() {
     ensureAutoSwipeZoneCalibrated();
     return isSwipeZoneSet();
   });
+  const [swipeZoneManual, setSwipeZoneManual] = useState<boolean>(() =>
+    isManualSwipeZone()
+  );
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
   const toastTimer = useRef<number | null>(null);
@@ -162,17 +165,10 @@ export function App() {
     showToast(next ? 'Floating Bubble ON' : 'Floating Bubble Band');
   };
 
-  const handleAutoFixSwipeZone = () => {
-    if (!allSettingsReady) {
-      const missing = getMissingSettings(permissions).join(', ');
-      showToast(`Pehle sabhi settings ON karein (${missing})`);
-      navigateScreen('permissions');
-      return;
-    }
-    autoCalibrateSwipeZone();
-    setSwipeZoneReady(true);
-    showToast('Swipe Zone is phone ke hisab se khud fix ho gaya! Ab upar-neeche set nahi karna padega.');
-  };
+  const syncSwipeZoneState = useCallback(() => {
+    setSwipeZoneReady(isSwipeZoneSet());
+    setSwipeZoneManual(isManualSwipeZone());
+  }, []);
 
   const handleUpdatePermissions = (next: PermissionState) => {
     savePermissions(next);
@@ -294,10 +290,10 @@ export function App() {
             watcherStatus={watcherStatus}
             bubbleRunning={bubbleRunning}
             swipeZoneReady={swipeZoneReady}
+            swipeZoneManual={swipeZoneManual}
             debugOverlayEnabled={debugOverlayEnabled}
             onToggleStartStop={handleToggleStartStop}
             onNavigate={handleNavigate}
-            onAutoFixSwipeZone={handleAutoFixSwipeZone}
             onToggleBubble={handleToggleBubble}
             onToggleDebugOverlay={() => setDebugOverlayEnabled((prev) => !prev)}
             onSimulateWatcherAccept={(status, dbg) => {
@@ -321,6 +317,7 @@ export function App() {
         {effectiveScreen === 'swipe' && (
           <SwipeZoneView
             onNotify={showToast}
+            onZoneUpdated={syncSwipeZoneState}
             onClose={() => setActiveScreen('home')}
           />
         )}

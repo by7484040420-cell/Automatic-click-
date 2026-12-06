@@ -26,6 +26,8 @@ export interface SwipeZoneConfig {
   endX: number;
   /** Percentage of container height (0..100) */
   y: number;
+  /** True when user manually adjusted & saved the line */
+  manual?: boolean;
 }
 
 export interface PermissionState {

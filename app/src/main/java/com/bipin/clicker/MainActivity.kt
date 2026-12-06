@@ -71,7 +71,11 @@ class MainActivity : AppCompatActivity() {
 
         binding.btnFloatingBubble.setOnClickListener { toggleFloatingBubble() }
 
-        binding.btnSwipeZone.setOnClickListener { autoFixSwipeZone() }
+        binding.btnSwipeZone.setOnClickListener { openSwipeZoneEditor() }
+        binding.btnSwipeZone.setOnLongClickListener {
+            autoFixSwipeZone()
+            true
+        }
         binding.btnWhatsappHelp.setOnClickListener {
             LicenseManager.openWhatsAppSupport(this, isHelp = true)
         }
@@ -188,6 +192,27 @@ class MainActivity : AppCompatActivity() {
         ).show()
     }
 
+    private fun openSwipeZoneEditor() {
+        if (!PermissionManager.isEverythingReady(this)) {
+            Toast.makeText(
+                this,
+                "Pehle sabhi settings ON karein",
+                Toast.LENGTH_LONG
+            ).show()
+            startActivity(Intent(this, PermissionSetupActivity::class.java))
+            return
+        }
+        SwipeZone.ensureAutoCalibrated(this)
+        SwipeZone.openEditor(this) {
+            runCatching { refreshStatus() }
+        }
+        Toast.makeText(
+            this,
+            "Green line ko drag karke 'Accept' slider par rakhein aur SAVE dabaye (ya AUTO FIX karein)",
+            Toast.LENGTH_LONG
+        ).show()
+    }
+
     private fun autoFixSwipeZone() {
         if (!PermissionManager.isEverythingReady(this)) {
             Toast.makeText(
@@ -201,13 +226,13 @@ class MainActivity : AppCompatActivity() {
         SwipeZone.autoCalibrateAndSave(this)
         val (w, h) = SwipeZone.getScreenDimensions(this)
         try {
-            SwipeIndicator.animateSwipe(220L)
+            SwipeIndicator.animateSwipe(140L)
         } catch (_: Exception) {
         }
         refreshStatus()
         Toast.makeText(
             this,
-            "Swipe Zone is phone (${w}x${h}) par khud fix ho gaya! Order aane par apne aap uthega.",
+            "Swipe Zone is phone (${w}x${h}) par auto-fix ho gaya! Manual drag ke liye SWIPE ZONE tap karein.",
             Toast.LENGTH_LONG
         ).show()
     }
@@ -336,7 +361,10 @@ class MainActivity : AppCompatActivity() {
             if (bubbleOn) "\u2705 Floating Bubble: ON (Auto)" else "Floating Bubble: OFF (ON Karein)"
         binding.btnFloatingBubble.backgroundTintList =
             ColorStateList.valueOf(Color.parseColor(if (bubbleOn) "#2E7D32" else "#5E35B1"))
-        binding.btnSwipeZone.text =
-            if (SwipeZone.isSet(this)) "SWIPE ZONE \u2705" else "SWIPE ZONE"
+        binding.btnSwipeZone.text = when {
+            !SwipeZone.isSet(this) -> "SWIPE ZONE"
+            SwipeZone.isManualLocked(this) -> "SWIPE ZONE ✅\n(Manual)"
+            else -> "SWIPE ZONE ✅\n(Auto)"
+        }
     }
 }
