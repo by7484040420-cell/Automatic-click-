@@ -38,7 +38,12 @@ object SwipeZone {
     var service: AccessibilityService? = null
 
     private const val PREFS = "swipe_zone"
-    private const val AUTO_ZONE_VERSION = 4
+    private const val AUTO_ZONE_VERSION = 5
+
+    @Volatile private var cachedDims: Pair<Int, Int>? = null
+    @Volatile private var cachedDimsAtUptime: Long = 0L
+    @Volatile private var cachedZone: Zone? = null
+    @Volatile private var cachedManual: Boolean? = null
 
     private val handler = Handler(Looper.getMainLooper())
     private var editorOverlay: LinearLayout? = null
@@ -47,14 +52,22 @@ object SwipeZone {
     private var editorInfoText: TextView? = null
     private var onSavedCallback: (() -> Unit)? = null
 
-    fun getScreenDimensions(ctx: Context): Pair<Int, Int> {
+    fun getScreenDimensions(ctx: Context, forceRefresh: Boolean = false): Pair<Int, Int> {
+        val now = android.os.SystemClock.uptimeMillis()
+        val prev = cachedDims
+        if (!forceRefresh && prev != null && (now - cachedDimsAtUptime) < 15_000L) {
+            return prev
+        }
         try {
             val wm = ctx.getSystemService(Context.WINDOW_SERVICE) as? WindowManager
             if (wm != null) {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                     val b = wm.maximumWindowMetrics.bounds
                     if (b.width() > 0 && b.height() > 0) {
-                        return Pair(b.width(), b.height())
+                        return Pair(b.width(), b.height()).also {
+                            cachedDims = it
+                            cachedDimsAtUptime = now
+                        }
                     }
                 } else {
                     @Suppress("DEPRECATION")
@@ -62,14 +75,20 @@ object SwipeZone {
                     @Suppress("DEPRECATION")
                     wm.defaultDisplay?.getRealMetrics(dm)
                     if (dm.widthPixels > 0 && dm.heightPixels > 0) {
-                        return Pair(dm.widthPixels, dm.heightPixels)
+                        return Pair(dm.widthPixels, dm.heightPixels).also {
+                            cachedDims = it
+                            cachedDimsAtUptime = now
+                        }
                     }
                 }
             }
         } catch (_: Exception) {
         }
         val fallback = ctx.resources.displayMetrics
-        return Pair(fallback.widthPixels.coerceAtLeast(1), fallback.heightPixels.coerceAtLeast(1))
+        return Pair(fallback.widthPixels.coerceAtLeast(1), fallback.heightPixels.coerceAtLeast(1)).also {
+            cachedDims = it
+            cachedDimsAtUptime = now
+        }
     }
 
     private fun getStatusBarHeightPx(ctx: Context, density: Float): Float {
@@ -85,7 +104,7 @@ object SwipeZone {
     }
 
     fun computeAutoZone(ctx: Context): Zone {
-        val (realW, realH) = getScreenDimensions(ctx)
+        val (realW, realH) = getScreenDimensions(ctx, forceRefresh = true)
         val w = realW.toFloat()
         val h = realH.toFloat()
         val dm = ctx.resources.displayMetrics
@@ -100,13 +119,14 @@ object SwipeZone {
         if (isWideTablet) {
             val cardW = minOf(w * 0.92f, 440f * density)
             val cardLeft = (w - cardW) / 2f
-            sx = cardLeft + cardW * 0.18f
-            ex = cardLeft + cardW * 0.91f
+            sx = cardLeft + cardW * 0.115f
+            ex = cardLeft + cardW * 0.92f
         } else {
             val cardMargin = 14f * density
             val cardW = (w - 2f * cardMargin).coerceAtLeast(w * 0.85f)
-            sx = (cardMargin + cardW * 0.185f).coerceIn(w * 0.14f, w * 0.24f)
-            ex = (w - cardMargin - cardW * 0.065f).coerceIn(w * 0.86f, w * 0.92f)
+            // Porter white >> thumb sits ~11.5-13.5% from left edge of screen
+            sx = (cardMargin + cardW * 0.095f).coerceIn(w * 0.105f, w * 0.145f)
+            ex = (w - cardMargin - cardW * 0.055f).coerceIn(w * 0.87f, w * 0.935f)
         }
 
         val minSide = minOf(w, h)
@@ -116,25 +136,29 @@ object SwipeZone {
         // Account for notch/status-bar height, font scaling, and narrow screens wrapping addresses
         val narrowShiftPx = if (widthDp < 355f) 18f * density else 0f
         val fontShiftPx = (fontScale - 1f) * 34f * density
-        val dpBasedY = (318f * density) + statusBarPx + narrowShiftPx + fontShiftPx
+        val dpBasedY = (358f * density) + statusBarPx + narrowShiftPx + fontShiftPx
 
         val ratioBasedY = when {
-            aspect >= 2.10f -> h * 0.415f
-            aspect >= 1.95f -> h * 0.435f
-            aspect >= 1.80f -> h * 0.460f
-            else -> h * 0.500f
+            aspect >= 2.10f -> h * 0.495f
+            aspect >= 1.95f -> h * 0.485f
+            aspect >= 1.80f -> h * 0.490f
+            else -> h * 0.510f
         }
-        val zy = ((dpBasedY + ratioBasedY) * 0.5f).coerceIn(h * 0.34f, h * 0.64f)
+        val zy = ((dpBasedY + ratioBasedY) * 0.5f).coerceIn(h * 0.36f, h * 0.64f)
 
         return Zone(sx, ex, zy)
     }
 
     fun isManualLocked(ctx: Context): Boolean =
-        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean("manual", false)
+        cachedManual ?: ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getBoolean("manual", false)
+            .also { cachedManual = it }
 
     fun autoCalibrateAndSave(ctx: Context): Zone {
-        val (w, h) = getScreenDimensions(ctx)
+        val (w, h) = getScreenDimensions(ctx, forceRefresh = true)
         val zone = computeAutoZone(ctx)
+        cachedZone = zone
+        cachedManual = false
         ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
             .putBoolean("set", true)
             .putBoolean("manual", false)
@@ -149,12 +173,15 @@ object SwipeZone {
     }
 
     fun saveManualZone(ctx: Context, startX: Float, endX: Float, y: Float): Zone {
-        val (w, h) = getScreenDimensions(ctx)
+        val (w, h) = getScreenDimensions(ctx, forceRefresh = true)
         val maxW = w.toFloat()
         val maxH = h.toFloat()
         val cleanSx = startX.coerceIn(10f, maxW - 150f)
         val cleanEx = endX.coerceIn(cleanSx + 120f, maxW - 10f)
         val cleanY = y.coerceIn(maxH * 0.12f, maxH * 0.90f)
+        val zone = Zone(cleanSx, cleanEx, cleanY)
+        cachedZone = zone
+        cachedManual = true
         ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
             .putBoolean("set", true)
             .putBoolean("manual", true)
@@ -165,7 +192,7 @@ object SwipeZone {
             .putFloat("ex", cleanEx)
             .putFloat("y", cleanY)
             .apply()
-        return Zone(cleanSx, cleanEx, cleanY)
+        return zone
     }
 
     /**
@@ -186,19 +213,25 @@ object SwipeZone {
         ) {
             return
         }
+        val cleanSx = startX.coerceIn(10f, w.toFloat() - 150f)
+        val cleanEx = endX.coerceIn(cleanSx + 120f, w.toFloat() - 10f)
+        val cleanY = y.coerceIn(h * 0.15f, h * 0.88f)
+        cachedZone = Zone(cleanSx, cleanEx, cleanY)
+        cachedManual = false
         ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
             .putBoolean("set", true)
             .putBoolean("manual", false)
             .putInt("ver", AUTO_ZONE_VERSION)
             .putInt("w", w)
             .putInt("h", h)
-            .putFloat("sx", startX.coerceIn(10f, w.toFloat() - 150f))
-            .putFloat("ex", endX.coerceIn(startX + 120f, w.toFloat() - 10f))
-            .putFloat("y", y.coerceIn(h * 0.15f, h * 0.88f))
+            .putFloat("sx", cleanSx)
+            .putFloat("ex", cleanEx)
+            .putFloat("y", cleanY)
             .apply()
     }
 
     fun ensureAutoCalibrated(ctx: Context): Zone {
+        cachedZone?.let { return it }
         val (w, h) = getScreenDimensions(ctx)
         val p = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val isReady = p.getBoolean("set", false) &&
@@ -210,13 +243,14 @@ object SwipeZone {
             val ex = p.getFloat("ex", 0f)
             val y = p.getFloat("y", 0f)
             if (sx > 0f && ex > sx + 80f && y > 0f) {
-                return Zone(sx, ex, y)
+                cachedManual = p.getBoolean("manual", false)
+                return Zone(sx, ex, y).also { cachedZone = it }
             }
         }
         return autoCalibrateAndSave(ctx)
     }
 
-    fun get(ctx: Context): Zone? = ensureAutoCalibrated(ctx)
+    fun get(ctx: Context): Zone? = cachedZone ?: ensureAutoCalibrated(ctx)
 
     fun isSet(ctx: Context): Boolean {
         val (w, h) = getScreenDimensions(ctx)

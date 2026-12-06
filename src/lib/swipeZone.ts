@@ -1,12 +1,12 @@
 import type { SwipeZoneConfig } from '../types';
 
 const SWIPE_ZONE_KEY = 'clicker_swipe_zone';
-const AUTO_ZONE_VERSION = 4;
+const AUTO_ZONE_VERSION = 5;
 
 export const DEFAULT_SWIPE_ZONE: SwipeZoneConfig = {
-  startX: 18.5,
-  endX: 90.0,
-  y: 43.2,
+  startX: 12.5,
+  endX: 91.0,
+  y: 49.5,
   manual: false,
 };
 
@@ -35,13 +35,13 @@ export function computeAutoSwipeZone(width?: number, height?: number): SwipeZone
   if (isWideTablet) {
     const cardW = Math.min(w * 0.92, 440);
     const cardLeft = (w - cardW) / 2;
-    startX = ((cardLeft + cardW * 0.18) / w) * 100;
-    endX = ((cardLeft + cardW * 0.91) / w) * 100;
+    startX = ((cardLeft + cardW * 0.115) / w) * 100;
+    endX = ((cardLeft + cardW * 0.92) / w) * 100;
   } else {
     const cardMargin = 14;
     const cardW = Math.max(w * 0.85, w - 2 * cardMargin);
-    startX = Math.max(14.0, Math.min(24.0, ((cardMargin + cardW * 0.185) / w) * 100));
-    endX = Math.max(86.0, Math.min(92.0, ((w - cardMargin - cardW * 0.065) / w) * 100));
+    startX = Math.max(10.5, Math.min(14.5, ((cardMargin + cardW * 0.095) / w) * 100));
+    endX = Math.max(87.0, Math.min(93.5, ((w - cardMargin - cardW * 0.055) / w) * 100));
   }
 
   const minSide = Math.min(w, h);
@@ -49,16 +49,16 @@ export function computeAutoSwipeZone(width?: number, height?: number): SwipeZone
   const aspect = maxSide / Math.max(1, minSide);
   const statusBarDp = 28;
   const narrowShiftDp = w < 355 ? 18 : 0;
-  const dpBasedY = ((318 + statusBarDp + narrowShiftDp) / h) * 100;
+  const dpBasedY = ((358 + statusBarDp + narrowShiftDp) / h) * 100;
   const ratioBasedY =
     aspect >= 2.1
-      ? 41.5
+      ? 49.5
       : aspect >= 1.95
-        ? 43.5
+        ? 48.5
         : aspect >= 1.8
-          ? 46.0
-          : 50.0;
-  const y = Math.max(34.0, Math.min(64.0, (dpBasedY + ratioBasedY) * 0.5));
+          ? 49.0
+          : 51.0;
+  const y = Math.max(36.0, Math.min(64.0, (dpBasedY + ratioBasedY) * 0.5));
 
   return {
     startX: Number(startX.toFixed(1)),

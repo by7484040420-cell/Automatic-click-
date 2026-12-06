@@ -34,6 +34,17 @@ object ScreenOcrScanner {
         TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
     }
     private val executor = Executors.newSingleThreadExecutor()
+    private val scalePaint = Paint(Paint.FILTER_BITMAP_FLAG)
+    private var reusableOcrBmp: Bitmap? = null
+
+    private fun obtainScaledBitmap(w: Int, h: Int): Bitmap {
+        val prev = reusableOcrBmp
+        if (prev != null && !prev.isRecycled && prev.width == w && prev.height == h) {
+            return prev
+        }
+        try { prev?.recycle() } catch (_: Exception) {}
+        return Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).also { reusableOcrBmp = it }
+    }
 
     fun warmUp() {
         recognizer
@@ -125,11 +136,11 @@ object ScreenOcrScanner {
 
                         val ocrBmp = if (scale < 0.99f || cropTop > 0 || cropBottom < bmp.height) {
                             try {
-                                val out = Bitmap.createBitmap(scaledW, scaledH, Bitmap.Config.ARGB_8888)
+                                val out = obtainScaledBitmap(scaledW, scaledH)
                                 val canvas = Canvas(out)
                                 val src = Rect(0, cropTop, bmp.width, cropBottom)
                                 val dst = Rect(0, 0, scaledW, scaledH)
-                                canvas.drawBitmap(bmp, src, dst, Paint(Paint.FILTER_BITMAP_FLAG))
+                                canvas.drawBitmap(bmp, src, dst, scalePaint)
                                 out
                             } catch (_: Exception) {
                                 bmp
@@ -143,9 +154,6 @@ object ScreenOcrScanner {
 
                         recognizer.process(InputImage.fromBitmap(ocrBmp, 0))
                             .addOnSuccessListener { text ->
-                                if (usedScaled) {
-                                    try { ocrBmp.recycle() } catch (_: Exception) {}
-                                }
                                 val lines = ArrayList<Line>()
                                 for (block in text.textBlocks) {
                                     for (line in block.lines) {
@@ -166,9 +174,6 @@ object ScreenOcrScanner {
                                 onResult(Result(bmp, lines), null)
                             }
                             .addOnFailureListener { e ->
-                                if (usedScaled) {
-                                    try { ocrBmp.recycle() } catch (_: Exception) {}
-                                }
                                 try { bmp.recycle() } catch (_: Exception) {}
                                 onResult(null, "OCR fail: ${e.message}")
                             }
