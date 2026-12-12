@@ -72,7 +72,7 @@ object ScreenOcrScanner {
         val offsetY = if (targetBmp !== bmp) top else 0
 
         recognizer.process(InputImage.fromBitmap(targetBmp, 0))
-            .addOnSuccessListener { text ->
+            .addOnSuccessListener(executor) { text ->
                 if (targetBmp !== bmp) {
                     try { targetBmp.recycle() } catch (_: Exception) {}
                 }
@@ -87,7 +87,7 @@ object ScreenOcrScanner {
                 }
                 onResult(Result(bmp, lines), null)
             }
-            .addOnFailureListener { e ->
+            .addOnFailureListener(executor) { e ->
                 if (targetBmp !== bmp) {
                     try { targetBmp.recycle() } catch (_: Exception) {}
                 }
@@ -126,11 +126,11 @@ object ScreenOcrScanner {
                             return
                         }
 
-                        // Crop status/nav bars + scale down to ~600px wide for 3-4x faster ML Kit OCR
+                        // Crop status/nav bars + scale down to ~520px wide for faster ML Kit OCR
                         val cropTop = (bmp.height * 0.05f).toInt().coerceAtLeast(0)
                         val cropBottom = (bmp.height * 0.94f).toInt().coerceIn(cropTop + 100, bmp.height)
                         val cropH = cropBottom - cropTop
-                        val scale = if (bmp.width > 640) 600f / bmp.width.toFloat() else 1f
+                        val scale = if (bmp.width > 540) 520f / bmp.width.toFloat() else 1f
                         val scaledW = (bmp.width * scale).toInt().coerceAtLeast(1)
                         val scaledH = (cropH * scale).toInt().coerceAtLeast(1)
 
@@ -153,7 +153,7 @@ object ScreenOcrScanner {
                         val yOffset = if (usedScaled) cropTop else 0
 
                         recognizer.process(InputImage.fromBitmap(ocrBmp, 0))
-                            .addOnSuccessListener { text ->
+                            .addOnSuccessListener(executor) { text ->
                                 val lines = ArrayList<Line>()
                                 for (block in text.textBlocks) {
                                     for (line in block.lines) {
@@ -173,7 +173,7 @@ object ScreenOcrScanner {
                                 }
                                 onResult(Result(bmp, lines), null)
                             }
-                            .addOnFailureListener { e ->
+                            .addOnFailureListener(executor) { e ->
                                 try { bmp.recycle() } catch (_: Exception) {}
                                 onResult(null, "OCR fail: ${e.message}")
                             }

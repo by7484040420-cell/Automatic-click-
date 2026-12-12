@@ -1,11 +1,11 @@
 import type { SwipeZoneConfig } from '../types';
 
 const SWIPE_ZONE_KEY = 'clicker_swipe_zone';
-const AUTO_ZONE_VERSION = 5;
+const AUTO_ZONE_VERSION = 6;
 
 export const DEFAULT_SWIPE_ZONE: SwipeZoneConfig = {
-  startX: 12.5,
-  endX: 91.0,
+  startX: 15.0,
+  endX: 92.0,
   y: 49.5,
   manual: false,
 };
@@ -40,8 +40,8 @@ export function computeAutoSwipeZone(width?: number, height?: number): SwipeZone
   } else {
     const cardMargin = 14;
     const cardW = Math.max(w * 0.85, w - 2 * cardMargin);
-    startX = Math.max(10.5, Math.min(14.5, ((cardMargin + cardW * 0.095) / w) * 100));
-    endX = Math.max(87.0, Math.min(93.5, ((w - cardMargin - cardW * 0.055) / w) * 100));
+    startX = Math.max(13.5, Math.min(16.5, ((cardMargin + cardW * 0.115) / w) * 100));
+    endX = Math.max(89.0, Math.min(94.5, ((w - cardMargin - cardW * 0.045) / w) * 100));
   }
 
   const minSide = Math.min(w, h);
@@ -74,7 +74,7 @@ export function getSavedSwipeZone(): SwipeZoneConfig | null {
     if (!raw) return null;
     const parsed = JSON.parse(raw) as Partial<StoredSwipeZone>;
     if (
-      parsed.ver === AUTO_ZONE_VERSION &&
+      (parsed.manual || parsed.ver === AUTO_ZONE_VERSION) &&
       typeof parsed.startX === 'number' &&
       typeof parsed.endX === 'number' &&
       typeof parsed.y === 'number'

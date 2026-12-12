@@ -147,14 +147,14 @@ export const MainDashboard: React.FC<MainDashboardProps> = ({
 
     onSimulateWatcherAccept(
       'ORDER UTHA RAHA',
-      `Action Start: <=5ms (Match ${matchMs}ms) -> SWIPE AUTO A DONE 10ms (Zero-Delay Turbo) | ${analysis.reason}`
+      `Action Start: 0ms Wait (Match ${matchMs}ms) -> SWIPE AUTO A DONE 15ms | ${analysis.reason}`
     );
     playOrderSound();
     setScanAnimActive(true);
     window.setTimeout(() => {
       setScanAnimActive(false);
-      onSimulateWatcherAccept('READY', `Last order accepted in 10ms: ${analysis.reason}`);
-    }, 120);
+      onSimulateWatcherAccept('READY', `Last order accepted in 15ms: ${analysis.reason}`);
+    }, 15);
   };
 
   return (

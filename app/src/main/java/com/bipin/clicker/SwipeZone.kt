@@ -38,7 +38,7 @@ object SwipeZone {
     var service: AccessibilityService? = null
 
     private const val PREFS = "swipe_zone"
-    private const val AUTO_ZONE_VERSION = 5
+    private const val AUTO_ZONE_VERSION = 6
 
     @Volatile private var cachedDims: Pair<Int, Int>? = null
     @Volatile private var cachedDimsAtUptime: Long = 0L
@@ -124,9 +124,9 @@ object SwipeZone {
         } else {
             val cardMargin = 14f * density
             val cardW = (w - 2f * cardMargin).coerceAtLeast(w * 0.85f)
-            // Porter white >> thumb sits ~11.5-13.5% from left edge of screen
-            sx = (cardMargin + cardW * 0.095f).coerceIn(w * 0.105f, w * 0.145f)
-            ex = (w - cardMargin - cardW * 0.055f).coerceIn(w * 0.87f, w * 0.935f)
+            // Porter white >> thumb center sits ~13.5-16.5% from left edge of screen
+            sx = (cardMargin + cardW * 0.115f).coerceIn(w * 0.135f, w * 0.165f)
+            ex = (w - cardMargin - cardW * 0.045f).coerceIn(w * 0.89f, w * 0.945f)
         }
 
         val minSide = minOf(w, h)
@@ -234,8 +234,9 @@ object SwipeZone {
         cachedZone?.let { return it }
         val (w, h) = getScreenDimensions(ctx)
         val p = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val isManual = p.getBoolean("manual", false)
         val isReady = p.getBoolean("set", false) &&
-            p.getInt("ver", 0) == AUTO_ZONE_VERSION &&
+            (isManual || p.getInt("ver", 0) == AUTO_ZONE_VERSION) &&
             p.getInt("w", 0) == w &&
             p.getInt("h", 0) == h
         if (isReady) {
@@ -243,7 +244,7 @@ object SwipeZone {
             val ex = p.getFloat("ex", 0f)
             val y = p.getFloat("y", 0f)
             if (sx > 0f && ex > sx + 80f && y > 0f) {
-                cachedManual = p.getBoolean("manual", false)
+                cachedManual = isManual
                 return Zone(sx, ex, y).also { cachedZone = it }
             }
         }
@@ -255,8 +256,9 @@ object SwipeZone {
     fun isSet(ctx: Context): Boolean {
         val (w, h) = getScreenDimensions(ctx)
         val p = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val isManual = p.getBoolean("manual", false)
         return p.getBoolean("set", false) &&
-            p.getInt("ver", 0) == AUTO_ZONE_VERSION &&
+            (isManual || p.getInt("ver", 0) == AUTO_ZONE_VERSION) &&
             p.getInt("w", 0) == w &&
             p.getInt("h", 0) == h
     }

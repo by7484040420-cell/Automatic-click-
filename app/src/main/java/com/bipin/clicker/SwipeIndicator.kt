@@ -111,7 +111,8 @@ object SwipeIndicator {
     /** Visually mirrors the real Accessibility swipe along the saved green line.
      *  This is only a visual animation; the real gesture is dispatched by the service.
      */
-    fun animateSwipe(durationMs: Long = 160L) {
+    fun animateSwipe(durationMs: Long = 15L) {
+        if (lineView == null || SwipeZone.isEditing()) return
         handler.post {
             val v = lineView ?: return@post
             if (SwipeZone.isEditing()) return@post

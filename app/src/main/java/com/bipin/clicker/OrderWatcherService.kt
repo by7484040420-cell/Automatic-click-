@@ -33,22 +33,22 @@ class OrderWatcherService : AccessibilityService() {
         @Volatile
         var instance: OrderWatcherService? = null
 
-        private const val FAST_RETRY_MS = 2L
+        private const val FAST_RETRY_MS = 1L
         private const val FAST_RETRY_WINDOW_MS = 700L
         private const val RISE_WATCH_MS = 1L
-        private const val CLICK_COOLDOWN_MS = 2L
-        private const val SAME_ORDER_RETRY_COOLDOWN_MS = 4L
-        private const val OCR_INTERVAL_MS = 75L
-        private const val OCR_TURBO_INTERVAL_MS = 10L
+        private const val CLICK_COOLDOWN_MS = 0L
+        private const val SAME_ORDER_RETRY_COOLDOWN_MS = 1L
+        private const val OCR_INTERVAL_MS = 20L
+        private const val OCR_TURBO_INTERVAL_MS = 0L
         // Ek order (popup) par fast retry limit
         private const val MAX_TRIES_PER_POPUP = 5
-        // Swipe duration (ms): 16ms ultra-fast full swipe (15-20ms target)
-        private const val SWIPE_MS = 16L
+        // Swipe duration (ms): exact 15ms instant full swipe (0ms wait + 15ms completion)
+        private const val SWIPE_MS = 15L
 
         private val COUNTDOWN_STRIP_RE = Regex("accept\\s*in\\s*\\d+\\s*s?", RegexOption.IGNORE_CASE)
         private val ACCEPT_TAIL_RE = Regex("\\|\\s*(?:accept|confirm|take\\s+order).*$", RegexOption.IGNORE_CASE)
 
-        private const val VERIFY_INTERVAL_MS = 4L
+        private const val VERIFY_INTERVAL_MS = 2L
         private const val VERIFY_MAX_ATTEMPTS = 6
 
         private val ACCEPT_WORDS = listOf(
@@ -264,11 +264,12 @@ class OrderWatcherService : AccessibilityService() {
                 val acted = scanNow(forceImmediate = true)
                 if (!acted &&
                     (evType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
-                        evType == AccessibilityEvent.TYPE_WINDOWS_CHANGED)
+                        evType == AccessibilityEvent.TYPE_WINDOWS_CHANGED ||
+                        evType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED)
                 ) {
                     val nowUp = SystemClock.uptimeMillis()
-                    turboOcrUntil = maxOf(turboOcrUntil, nowUp + 700L)
-                    if (!ocrBusy && nowUp - lastEventOcrKickAt >= 20L) {
+                    turboOcrUntil = maxOf(turboOcrUntil, nowUp + 1200L)
+                    if (!ocrBusy && nowUp - lastEventOcrKickAt >= 5L) {
                         lastEventOcrKickAt = nowUp
                         scheduleNextOcr(0L)
                     }
@@ -360,8 +361,8 @@ class OrderWatcherService : AccessibilityService() {
                 return true
             }
 
-            // <5ms Instant Action + 10ms Swipe: popup aate hi turant swipe maaro!
-            val isNewOrder = signature != lastSignature
+            // 0ms Instant Action + 15ms Swipe: popup aate hi bina rukhe turant swipe maaro!
+            val isNewOrder = signature != lastSignature || (now - treeDoneAt > 1800L)
             if (isNewOrder) {
                 swipeTry = 0
             }
@@ -378,9 +379,9 @@ class OrderWatcherService : AccessibilityService() {
                     lastActionAt = now
                     riseWatchRunning = false
                     turboOcrUntil = 0L
-                    startVerifyRetry(lastSwipeDurationMs + 1L)
+                    startVerifyRetry(lastSwipeDurationMs)
                     setStatus("ORDER UTHA RAHA")
-                    reportDebug("ORDER UTHA RAHA - ${lastSwipeDurationMs}ms TURBO swipe bheja")
+                    reportDebug("ORDER UTHA RAHA - 0ms wait, ${lastSwipeDurationMs}ms swipe bheja")
                     return true
                 } else {
                     reportDebug("Accept control nahi mila - fast retry chal raha hai")
@@ -397,7 +398,6 @@ class OrderWatcherService : AccessibilityService() {
     }
 
     private fun scanNow(forceImmediate: Boolean = false): Boolean {
-        if (LicenseManager.isOwnUiOpening() && isOwnAppInForeground()) return false
         if (AreaPrefs.isPaused(applicationContext)) return false
         if (UpdateManager.isRemoteKilled(applicationContext)) {
             stopServiceOnRemoteKill()
@@ -422,8 +422,13 @@ class OrderWatcherService : AccessibilityService() {
         }
         lastScanAt = tNow
 
-        // Fast-path: check active window FIRST without enumerating all windows via IPC
+        // Fast-path: check active window FIRST without redundant IPC
         val activeRoot = try { rootInActiveWindow } catch (_: Exception) { null }
+        val activePkg = try { activeRoot?.packageName?.toString() } catch (_: Exception) { null }
+        if (LicenseManager.isOwnUiOpening() && activePkg == packageName) {
+            try { activeRoot?.recycle() } catch (_: Exception) {}
+            return false
+        }
         val activeWindowId = try { activeRoot?.windowId ?: -1 } catch (_: Exception) { -1 }
         if (activeRoot != null) {
             if (inspectRootForOrder(activeRoot, tNow)) {
@@ -485,6 +490,7 @@ class OrderWatcherService : AccessibilityService() {
                 return
             }
             if (verifyAttemptsLeft-- <= 0) {
+                lastSignature = null
                 setStatus("READY")
                 reportDebug("Verify khatam - sab tries fail, order accept nahi hua")
                 return
@@ -701,7 +707,7 @@ class OrderWatcherService : AccessibilityService() {
                     return
                 }
 
-                scanNow()
+                scanNow(forceImmediate = true)
                 handler.postDelayed(this, FAST_RETRY_MS)
             }
         })
@@ -861,11 +867,8 @@ class OrderWatcherService : AccessibilityService() {
             }
             return
         }
-        if (verifyAttemptsLeft > 0 ||
-            System.currentTimeMillis() - lastActionAt < 45L ||
-            SystemClock.uptimeMillis() < slideInFlightUntil
-        ) {
-            scheduleNextOcr(12L)
+        if (verifyAttemptsLeft > 0 || SystemClock.uptimeMillis() < slideInFlightUntil) {
+            scheduleNextOcr(2L)
             return
         }
         val pm = getSystemService(PowerManager::class.java)
@@ -876,7 +879,7 @@ class OrderWatcherService : AccessibilityService() {
 
         synchronized(ocrLock) {
             if (ocrBusy) {
-                scheduleNextOcr(12L)
+                scheduleNextOcr(2L)
                 return
             }
             ocrBusy = true
@@ -890,15 +893,15 @@ class OrderWatcherService : AccessibilityService() {
                     if (err != null && !isRateLimited) reportDebug("OCR: $err")
                     val turboActive = SystemClock.uptimeMillis() < turboOcrUntil
                     val delay = when {
-                        isRateLimited && turboActive -> 10L
-                        isRateLimited -> 18L
+                        isRateLimited && turboActive -> 4L
+                        isRateLimited -> 12L
                         else -> nextOcrDelayMs()
                     }
                     scheduleNextOcr(delay)
                 }
             } else {
-                // Background thread par hi card match + pixel slider scan complete karo
-                // taaki main thread par sirf <1ms me dispatchGesture bheja ja sake!
+                // Background executor thread par hi card match + pixel slider scan complete karo
+                // taaki main thread ke front par 0ms wait me dispatchGesture bheja ja sake!
                 var action: OcrSwipeAction? = null
                 var preMatchedEarly = false
                 try {
@@ -911,7 +914,7 @@ class OrderWatcherService : AccessibilityService() {
                     try { res.bitmap.recycle() } catch (_: Exception) {}
                 }
 
-                handler.post {
+                val commit = Runnable {
                     ocrBusy = false
                     if (preMatchedEarly) {
                         startRiseWatch()
@@ -921,6 +924,11 @@ class OrderWatcherService : AccessibilityService() {
                         executePreparedOcrAction(action)
                     }
                     scheduleNextOcr(nextOcrDelayMs())
+                }
+                if (action != null) {
+                    handler.postAtFrontOfQueue(commit)
+                } else {
+                    handler.post(commit)
                 }
             }
         }
@@ -1005,8 +1013,8 @@ class OrderWatcherService : AccessibilityService() {
             val useManual = SwipeZone.isManualLocked(applicationContext) &&
                 zone != null &&
                 kotlin.math.abs(zone.y - acceptLine.box.exactCenterY()) <= res.bitmap.height * 0.24f
-            val sx = if (useManual && zone != null) zone.startX else (zone?.startX?.coerceAtMost(bmpW * 0.16f) ?: (bmpW * 0.125f))
-            val ex = if (useManual && zone != null) zone.endX else (zone?.endX ?: (bmpW * 0.91f))
+            val sx = if (useManual && zone != null) zone.startX else (zone?.startX?.coerceIn(bmpW * 0.11f, bmpW * 0.175f) ?: (bmpW * 0.15f))
+            val ex = if (useManual && zone != null) zone.endX else (zone?.endX ?: (bmpW * 0.92f))
             val sy = if (useManual && zone != null) zone.y else acceptLine.box.exactCenterY()
             OcrSwipeAction(
                 matchedSig = matchedSig,
@@ -1121,8 +1129,8 @@ class OrderWatcherService : AccessibilityService() {
         val (wInt, hInt) = SwipeZone.getScreenDimensions(applicationContext)
         val w = wInt.toFloat()
         val zone = SwipeZone.get(applicationContext)
-        val sx = zone?.startX?.coerceAtMost(w * 0.16f) ?: (w * 0.125f)
-        val ex = zone?.endX ?: (w * 0.91f)
+        val sx = zone?.startX?.coerceIn(w * 0.11f, w * 0.175f) ?: (w * 0.15f)
+        val ex = zone?.endX ?: (w * 0.92f)
         val sy = if (SwipeZone.isManualLocked(applicationContext) && zone != null &&
             kotlin.math.abs(zone.y - r.exactCenterY()) <= hInt * 0.24f
         ) zone.y else r.exactCenterY()
@@ -1162,18 +1170,18 @@ class OrderWatcherService : AccessibilityService() {
 
         val thumb = findThumbChild(target, bounds)
         val hF = bounds.height().toFloat()
-        val thumbRatio = if (swipeTry % 2 == 1) 0.38f else 0.50f
+        val thumbRatio = if (swipeTry % 2 == 1) 0.45f else 0.55f
         val thumbCenterX = thumb?.centerX()?.toFloat()
             ?.coerceIn(bounds.left + hF * 0.30f, bounds.left + hF * 0.72f)
             ?: (bounds.left + hF * thumbRatio).coerceIn(
-                bounds.left + hF * 0.30f,
-                bounds.left + bounds.width() * 0.16f
+                bounds.left + hF * 0.32f,
+                bounds.left + bounds.width() * 0.18f
             )
         val thumbCenterY = thumb?.centerY()?.toFloat()
             ?: bounds.centerY().toFloat()
 
         val startX = thumbCenterX
-        val endX = (bounds.right - hF * 0.18f).toFloat()
+        val endX = (bounds.right - hF * 0.14f).toFloat()
         val y = thumbCenterY.coerceIn(
             bounds.top + hF * 0.25f,
             bounds.bottom - hF * 0.25f
@@ -1245,17 +1253,16 @@ class OrderWatcherService : AccessibilityService() {
 
         val style = swipeTry++ % 4
         val tag = "$src ${'A' + style}"
-        val overshoot = (endX + 16f).coerceAtMost(maxX)
+        val overshoot = (endX + 20f).coerceAtMost(maxX)
         val info = "$tag start=${startX.toInt()},${y.toInt()} end=${endX.toInt()} | $info0"
         val t0 = SystemClock.uptimeMillis()
         val expectedMs = when (style) {
-            0 -> SWIPE_MS
-            1 -> 20L
-            2 -> 26L
-            else -> 36L
+            0, 1 -> SWIPE_MS
+            2 -> 18L
+            else -> 24L
         }
         lastSwipeDurationMs = expectedMs
-        slideInFlightUntil = t0 + expectedMs + 1L
+        slideInFlightUntil = t0 + expectedMs
 
         fun fin(ok: Boolean, what: String) {
             slideInFlightUntil = 0L

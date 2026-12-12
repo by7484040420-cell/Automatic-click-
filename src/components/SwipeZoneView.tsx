@@ -390,7 +390,7 @@ export const SwipeZoneView: React.FC<SwipeZoneViewProps> = ({
               onClick={handleTest}
               className="col-span-2 min-h-[44px] rounded-xl bg-[#1976D2] px-3 py-2.5 text-xs font-bold text-white hover:bg-[#1565C0]"
             >
-              TEST SWIPE (10ms)
+              TEST SWIPE (15ms)
             </button>
             <button
               type="button"
