@@ -38,6 +38,10 @@ interface MainDashboardProps {
 
 const SAMPLE_ORDERS: { label: string; text: string }[] = [
   {
+    label: 'Video Order ₹67 (Sec 11 -> Sec 10)',
+    text: '₹67 | PICKUP | Sector 11 (2.8 km) | SCO-3, Sector 7, Sector 11, Gurugram, Haryana 122001, India | DROP | Sector 10 (3.5 km) | FX4W+HXW, Vikas Nagar, Sector 10, Gurugram, Haryana 122001, India | Accept in 8s',
+  },
+  {
     label: 'Delhi Central -> Noida Sec 18',
     text: 'Porter Order | Connaught Place, New Delhi (0.7 km) | Sector 18 Market, Noida (8.4 km) | Rs 385 | Accept in 8s',
   },
@@ -147,14 +151,14 @@ export const MainDashboard: React.FC<MainDashboardProps> = ({
 
     onSimulateWatcherAccept(
       'ORDER UTHA RAHA',
-      `Action Start: 0ms Wait (Match ${matchMs}ms) -> SWIPE AUTO A DONE 15ms | ${analysis.reason}`
+      `Action Start: 0ms Wait (Match ${matchMs}ms) -> SWIPE AUTO A DONE 12ms | ${analysis.reason}`
     );
     playOrderSound();
     setScanAnimActive(true);
     window.setTimeout(() => {
       setScanAnimActive(false);
-      onSimulateWatcherAccept('READY', `Last order accepted in 15ms: ${analysis.reason}`);
-    }, 15);
+      onSimulateWatcherAccept('READY', `Last order accepted in 12ms (0ms action): ${analysis.reason}`);
+    }, 12);
   };
 
   return (

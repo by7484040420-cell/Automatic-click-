@@ -34,22 +34,30 @@ class OrderWatcherService : AccessibilityService() {
         var instance: OrderWatcherService? = null
 
         private const val FAST_RETRY_MS = 1L
-        private const val FAST_RETRY_WINDOW_MS = 700L
+        private const val FAST_RETRY_WINDOW_MS = 900L
         private const val RISE_WATCH_MS = 1L
+        private const val ACTIVE_WATCH_IDLE_MS = 16L
+        private const val ACTIVE_WATCH_TURBO_MS = 8L
         private const val CLICK_COOLDOWN_MS = 0L
-        private const val SAME_ORDER_RETRY_COOLDOWN_MS = 1L
-        private const val OCR_INTERVAL_MS = 20L
+        private const val SAME_ORDER_RETRY_COOLDOWN_MS = 0L
+        private const val OCR_INTERVAL_MS = 30L
         private const val OCR_TURBO_INTERVAL_MS = 0L
+        private const val OCR_RATE_LIMIT_IDLE_MS = 120L
+        private const val OCR_RATE_LIMIT_TURBO_MS = 35L
         // Ek order (popup) par fast retry limit
-        private const val MAX_TRIES_PER_POPUP = 5
-        // Swipe duration (ms): exact 15ms instant full swipe (0ms wait + 15ms completion)
-        private const val SWIPE_MS = 15L
+        private const val MAX_TRIES_PER_POPUP = 12
+        // Swipe duration (ms): 0ms wait + exact 12ms instant full swipe (10-15ms target)
+        private const val SWIPE_MS = 12L
 
         private val COUNTDOWN_STRIP_RE = Regex("accept\\s*in\\s*\\d+\\s*s?", RegexOption.IGNORE_CASE)
         private val ACCEPT_TAIL_RE = Regex("\\|\\s*(?:accept|confirm|take\\s+order).*$", RegexOption.IGNORE_CASE)
+        private val OCR_COUNTDOWN_RE = Regex("\\bin\\s*\\d{1,2}\\s*s\\b", RegexOption.IGNORE_CASE)
 
-        private const val VERIFY_INTERVAL_MS = 2L
-        private const val VERIFY_MAX_ATTEMPTS = 6
+        private const val VERIFY_INTERVAL_MS = 1L
+        private const val VERIFY_MAX_ATTEMPTS = 14
+
+        private const val UPDATE_POLL_INTERVAL_MS = 15_000L
+        private const val HEARTBEAT_INTERVAL_MS = 60_000L
 
         private val ACCEPT_WORDS = listOf(
             "accept", "confirm", "take order", "accept order", "accept now"
@@ -71,13 +79,31 @@ class OrderWatcherService : AccessibilityService() {
 
     private val handler = Handler(Looper.getMainLooper())
 
-    // APPROVAL + FLEET HEARTBEAT + KILL SWITCH: har 3 minute me server + GitHub check
+    // FAST MANDATORY UPDATE CHECK: har 15 second me GitHub update.txt check
+    private val updateCheckRunnable = object : Runnable {
+        override fun run() {
+            val app = applicationContext
+            if (UpdateManager.isBlocked(app)) {
+                stopServiceOnMandatoryUpdate()
+            } else {
+                UpdateManager.checkAndPrompt(app, fromService = true) {
+                    if (UpdateManager.isBlocked(app)) {
+                        stopServiceOnMandatoryUpdate()
+                    }
+                }
+            }
+            handler.postDelayed(this, UPDATE_POLL_INTERVAL_MS)
+        }
+    }
+
+    // APPROVAL + FLEET HEARTBEAT + KILL SWITCH: har 1 minute me server + GitHub check
     private val licenseRunnable = object : Runnable {
         override fun run() {
             val app = applicationContext
             val runningNow = PermissionManager.isEverythingReady(app) &&
                 !AreaPrefs.isPaused(app) &&
-                !UpdateManager.isRemoteKilled(app)
+                !UpdateManager.isRemoteKilled(app) &&
+                !UpdateManager.isBlocked(app)
             LicenseManager.sendHeartbeatAsync(
                 ctx = app,
                 isRunning = runningNow,
@@ -86,6 +112,8 @@ class OrderWatcherService : AccessibilityService() {
             ) {
                 if (UpdateManager.isRemoteKilled(app)) {
                     stopServiceOnRemoteKill()
+                } else if (UpdateManager.isBlocked(app)) {
+                    stopServiceOnMandatoryUpdate()
                 }
             }
             LicenseManager.refreshAsync(app) {
@@ -93,15 +121,29 @@ class OrderWatcherService : AccessibilityService() {
                     stopServiceOnRemoteKill()
                 }
             }
-            UpdateManager.checkAndPrompt(app, fromService = true)
-            handler.postDelayed(this, 180_000L)
+            handler.postDelayed(this, HEARTBEAT_INTERVAL_MS)
         }
+    }
+
+    private fun stopServiceOnMandatoryUpdate() {
+        val app = applicationContext
+        AreaPrefs.setPaused(app, true)
+        verifyAttemptsLeft = 0
+        retryRunning = false
+        riseWatchRunning = false
+        setStatus("UPDATE REQUIRED")
+        runCatching { app.stopService(Intent(app, FloatingBubbleService::class.java)) }
+        runCatching { DebugOverlay.hide() }
+        runCatching { SwipeIndicator.hide() }
+        UpdateManager.showBlockedNow(app)
     }
 
     private fun stopServiceOnRemoteKill() {
         val app = applicationContext
         AreaPrefs.setPaused(app, true)
         verifyAttemptsLeft = 0
+        retryRunning = false
+        riseWatchRunning = false
         setStatus("KILLED BY OWNER")
         runCatching { app.stopService(Intent(app, FloatingBubbleService::class.java)) }
         runCatching { DebugOverlay.hide() }
@@ -180,11 +222,20 @@ class OrderWatcherService : AccessibilityService() {
             } catch (_: Exception) {
             }
         }.start()
+        handler.post(updateCheckRunnable)
         handler.post(licenseRunnable)
         showOnNotification()
-        setStatus(if (PermissionManager.isEverythingReady(applicationContext) && !AreaPrefs.isPaused(applicationContext)) "READY" else "OFF")
+        setStatus(
+            when {
+                UpdateManager.isBlocked(applicationContext) -> "UPDATE REQUIRED"
+                PermissionManager.isEverythingReady(applicationContext) && !AreaPrefs.isPaused(applicationContext) -> "READY"
+                else -> "OFF"
+            }
+        )
+        // Continuous active-app watchdog: event drop hone par bhi kabhi sochta nahi rahega
+        handler.postDelayed(activeWatchRunnable, ACTIVE_WATCH_IDLE_MS)
         // OCR loop: screen ke PIXELS se text padhta hai (photo/screenshot/camera me dikhi screen bhi)
-        handler.postDelayed(ocrRunnable, 250L)
+        handler.postDelayed(ocrRunnable, 120L)
 
         // Sabhi settings ready hon to Floating Bubble khud-ba-khud ON kar do
         try {
@@ -245,6 +296,10 @@ class OrderWatcherService : AccessibilityService() {
         if (AreaPrefs.isPaused(applicationContext)) return
         if (!PermissionManager.isEverythingReadyFast(applicationContext)) {
             AreaPrefs.setPaused(applicationContext, true)
+            return
+        }
+        if (UpdateManager.isBlocked(applicationContext)) {
+            stopServiceOnMandatoryUpdate()
             return
         }
         if (UpdateManager.isRemoteKilled(applicationContext)) {
@@ -399,6 +454,10 @@ class OrderWatcherService : AccessibilityService() {
 
     private fun scanNow(forceImmediate: Boolean = false): Boolean {
         if (AreaPrefs.isPaused(applicationContext)) return false
+        if (UpdateManager.isBlocked(applicationContext)) {
+            stopServiceOnMandatoryUpdate()
+            return false
+        }
         if (UpdateManager.isRemoteKilled(applicationContext)) {
             stopServiceOnRemoteKill()
             return false
@@ -449,6 +508,28 @@ class OrderWatcherService : AccessibilityService() {
         return false
     }
 
+    // Continuous lightweight Accessibility-tree watchdog (zero screenshot overhead)
+    // taaki agar target app events suppress bhi kare, to bhi 8-16ms ke andar order turant pakda jaye.
+    private val activeWatchRunnable = object : Runnable {
+        override fun run() {
+            val app = applicationContext
+            if (AreaPrefs.isPaused(app) ||
+                !LicenseManager.isActive(app) ||
+                UpdateManager.isBlocked(app) ||
+                UpdateManager.isRemoteKilled(app) ||
+                LicenseManager.isOwnUiOpening()
+            ) {
+                handler.postDelayed(this, 250L)
+                return
+            }
+            if (verifyAttemptsLeft <= 0 && SystemClock.uptimeMillis() >= slideInFlightUntil) {
+                scanNow(forceImmediate = true)
+            }
+            val delay = if (SystemClock.uptimeMillis() < turboOcrUntil) ACTIVE_WATCH_TURBO_MS else ACTIVE_WATCH_IDLE_MS
+            handler.postDelayed(this, delay)
+        }
+    }
+
     private val riseWatchRunnable = object : Runnable {
         override fun run() {
             if (AreaPrefs.isPaused(applicationContext) || !LicenseManager.isActive(applicationContext)) {
@@ -467,7 +548,7 @@ class OrderWatcherService : AccessibilityService() {
     }
 
     private fun startRiseWatch() {
-        riseWatchUntil = maxOf(riseWatchUntil, SystemClock.uptimeMillis() + 300L)
+        riseWatchUntil = maxOf(riseWatchUntil, SystemClock.uptimeMillis() + 500L)
         if (riseWatchRunning) return
         riseWatchRunning = true
         handler.removeCallbacks(riseWatchRunnable)
@@ -491,31 +572,37 @@ class OrderWatcherService : AccessibilityService() {
             }
             if (verifyAttemptsLeft-- <= 0) {
                 lastSignature = null
+                // Don't go blind! Re-kick fast rise watch so if popup is still on screen it retries instantly.
+                turboOcrUntil = maxOf(turboOcrUntil, SystemClock.uptimeMillis() + 800L)
+                startRiseWatch()
                 setStatus("READY")
-                reportDebug("Verify khatam - sab tries fail, order accept nahi hua")
+                reportDebug("Verify retries done - fast watch dubara chalu")
                 return
             }
 
             val roots = currentRoots()
             var stillAcceptVisible = false
             var matchRoot: AccessibilityNodeInfo? = null
+            var matchAcceptNodes: List<AccessibilityNodeInfo> = emptyList()
 
             for (root in roots) {
                 try {
                     if (root.packageName == packageName) continue
-                    val texts = mutableListOf<String>()
-                    collectText(root, texts)
+                    val texts = ArrayList<String>(24)
+                    val acceptNodes = ArrayList<AccessibilityNodeInfo>(2)
+                    collectOrderTree(root, texts, acceptNodes)
                     val screenText = texts.joinToString(" | ")
                     if (screenText.isBlank()) continue
 
                     // Trip Details / Ongoing Trip screen = order accept ho gaya, retry nahi
                     if (isTripDetailsScreen(screenText)) continue
-                    if (!screenHasAcceptWord(screenText)) continue
+                    if (acceptNodes.isEmpty() && !screenHasAcceptWord(screenText)) continue
 
                     if (!AreaPrefs.matchesScreenText(applicationContext, screenText)) continue
 
                     stillAcceptVisible = true
                     matchRoot = root
+                    matchAcceptNodes = acceptNodes
                     break
                 } catch (e: Exception) {
                     Log.e(TAG, "verify error", e)
@@ -542,12 +629,14 @@ class OrderWatcherService : AccessibilityService() {
             matchRoot?.let { r ->
                 try {
                     verifySwipesDone++
-                    val done = findAndAccept(r) || (verifySwipesDone % 4 == 0 && clickNodeOrParent(r))
+                    val done = (matchAcceptNodes.isNotEmpty() && acceptFromNodes(matchAcceptNodes)) ||
+                        findAndAccept(r) ||
+                        (verifySwipesDone % 5 == 0 && clickNodeOrParent(r))
                     lastActionAt = System.currentTimeMillis()
                     if (done) {
                         nextDelay = lastSwipeDurationMs + 1L
                     }
-                    reportDebug("Verify retry #$verifySwipesDone -> action=$done")
+                    reportDebug("Verify retry #$verifySwipesDone -> action=$done (${lastSwipeDurationMs}ms)")
                 } catch (e: Exception) {
                     Log.e(TAG, "verify retry error", e)
                 } finally {
@@ -850,6 +939,10 @@ class OrderWatcherService : AccessibilityService() {
             scheduleNextOcr(400L)
             return
         }
+        if (UpdateManager.isBlocked(applicationContext)) {
+            stopServiceOnMandatoryUpdate()
+            return
+        }
         if (UpdateManager.isRemoteKilled(applicationContext)) {
             stopServiceOnRemoteKill()
             return
@@ -893,8 +986,8 @@ class OrderWatcherService : AccessibilityService() {
                     if (err != null && !isRateLimited) reportDebug("OCR: $err")
                     val turboActive = SystemClock.uptimeMillis() < turboOcrUntil
                     val delay = when {
-                        isRateLimited && turboActive -> 4L
-                        isRateLimited -> 12L
+                        isRateLimited && turboActive -> OCR_RATE_LIMIT_TURBO_MS
+                        isRateLimited -> OCR_RATE_LIMIT_IDLE_MS
                         else -> nextOcrDelayMs()
                     }
                     scheduleNextOcr(delay)
@@ -1029,13 +1122,15 @@ class OrderWatcherService : AccessibilityService() {
     private fun executePreparedOcrAction(action: OcrSwipeAction) {
         if (verifyAttemptsLeft > 0) return
         val nowT = System.currentTimeMillis()
-        if (action.matchedSig != lastOcrSignature || nowT - ocrLastSeenAt > 1800L) {
+        if (action.matchedSig != lastOcrSignature || nowT - ocrLastSeenAt > 900L) {
             lastOcrSignature = action.matchedSig
             ocrAttempts = 0
             swipeTry = 0
         }
         ocrLastSeenAt = nowT
-        if (ocrAttempts >= MAX_TRIES_PER_POPUP) return
+        if (ocrAttempts >= MAX_TRIES_PER_POPUP) {
+            ocrAttempts = 0
+        }
         if (nowT - lastActionAt < CLICK_COOLDOWN_MS) return
         if (SystemClock.uptimeMillis() < slideInFlightUntil) return
 
@@ -1048,20 +1143,25 @@ class OrderWatcherService : AccessibilityService() {
         )
         lastActionAt = System.currentTimeMillis()
         if (ok) {
-            turboOcrUntil = 0L
+            turboOcrUntil = maxOf(turboOcrUntil, SystemClock.uptimeMillis() + 600L)
             setStatus("ORDER UTHA RAHA")
         }
     }
 
     private fun isOcrAcceptCandidate(rawLine: String): Boolean {
         val t = rawLine.lowercase().trim()
-        if (t.isEmpty() || t.length > 32) return false
+        if (t.isEmpty() || t.length > 36) return false
         if (isNonOrderAcceptText(t) || t.contains("please") ||
             t.contains("as early") || t.contains("end trip") || t.contains("start trip")
         ) {
             return false
         }
-        return t.contains("accept") || t.contains("take order") || t == "confirm"
+        if (t.contains("accept") || t.contains("accepl") || t.contains("acccpt") ||
+            t.contains("take order") || t == "confirm"
+        ) {
+            return true
+        }
+        return OCR_COUNTDOWN_RE.containsMatchIn(t)
     }
 
     /**
@@ -1201,16 +1301,15 @@ class OrderWatcherService : AccessibilityService() {
     private var lastSwipeResult = "-"
 
     /**
-     * Ultra-fast 16-20ms Swipe:
-     * Pehli koshish par seedha white >> thumb ke center se right edge tak 16ms swipe,
-     * aur zaroorat pade to 20ms / 26ms / 36ms retry.
+     * Ultra-fast 10-15ms Swipe (0ms wait):
+     * Pehli koshish par seedha white >> thumb ke center se right edge (overshoot) tak 12ms swipe,
+     * aur retry me 10ms / 15ms / 20ms + halke vertical nudge ke saath turant lock.
      */
     private fun slideGesture(startX0: Float, y0: Float, endX0: Float, info0: String): Boolean {
         if (!LicenseManager.isActive(applicationContext)) return false
+        if (UpdateManager.isBlocked(applicationContext)) return false
         if (SwipeZone.isEditing()) {
             SwipeZone.closeEditor()
-            handler.postDelayed({ slideGesture(startX0, y0, endX0, info0) }, 60L)
-            return true
         }
 
         val (realW, realH) = SwipeZone.getScreenDimensions(applicationContext)
@@ -1220,12 +1319,12 @@ class OrderWatcherService : AccessibilityService() {
         val auto = y0 > 0f && endX0 > startX0 + 130f
         val startX: Float
         val endX: Float
-        val y: Float
+        val baseY: Float
         val src: String
         if (auto) {
             startX = startX0.coerceIn(0f, maxX)
             endX = endX0.coerceIn(0f, maxX)
-            y = y0.coerceIn(1f, maxY)
+            baseY = y0.coerceIn(1f, maxY)
             src = "AUTO"
         } else {
             val zone = SwipeZone.get(applicationContext)
@@ -1235,7 +1334,7 @@ class OrderWatcherService : AccessibilityService() {
             }
             startX = zone.startX.coerceIn(0f, maxX)
             endX = zone.endX.coerceIn(0f, maxX)
-            y = zone.y.coerceIn(1f, maxY)
+            baseY = zone.y.coerceIn(1f, maxY)
             src = "ZONE"
         }
 
@@ -1252,14 +1351,21 @@ class OrderWatcherService : AccessibilityService() {
         }
 
         val style = swipeTry++ % 4
+        val yOffset = when (style) {
+            1 -> -6f
+            2 -> 6f
+            else -> 0f
+        }
+        val y = (baseY + yOffset).coerceIn(1f, maxY)
         val tag = "$src ${'A' + style}"
-        val overshoot = (endX + 20f).coerceAtMost(maxX)
-        val info = "$tag start=${startX.toInt()},${y.toInt()} end=${endX.toInt()} | $info0"
+        val overshoot = (endX + 36f).coerceAtMost(maxX)
+        val info = "$tag start=${startX.toInt()},${y.toInt()} end=${overshoot.toInt()} | $info0"
         val t0 = SystemClock.uptimeMillis()
         val expectedMs = when (style) {
-            0, 1 -> SWIPE_MS
-            2 -> 18L
-            else -> 24L
+            0 -> SWIPE_MS // 12ms
+            1 -> 10L
+            2 -> 15L
+            else -> 20L
         }
         lastSwipeDurationMs = expectedMs
         slideInFlightUntil = t0 + expectedMs

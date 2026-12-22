@@ -1,9 +1,12 @@
-name: Build APK
+name: Build & Release APK
 
 on:
   push:
     branches: [ main ]
   workflow_dispatch:
+
+permissions:
+  contents: write
 
 jobs:
   build:
@@ -38,8 +41,30 @@ jobs:
           gradle assembleRelease --no-daemon
           cp app/build/outputs/apk/release/app-release.apk app/build/outputs/apk/release/SwiftGate.apk
 
-      - name: Upload APK
+      - name: Read Version from app/build.gradle
+        id: ver
+        run: |
+          VC=$(grep -oP 'versionCode\s+\K[0-9]+' app/build.gradle | head -n1)
+          VN=$(grep -oP 'versionName\s+"\K[^"]+' app/build.gradle | head -n1)
+          echo "code=${VC:-4}" >> "$GITHUB_OUTPUT"
+          echo "name=${VN:-1.4}" >> "$GITHUB_OUTPUT"
+
+      - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:
           name: swiftgate-apk
           path: app/build/outputs/apk/release/SwiftGate.apk
+
+      - name: Publish GitHub Release (latest direct APK URL)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ steps.ver.outputs.name }}
+          name: SwiftGate v${{ steps.ver.outputs.name }}
+          body: |
+            SwiftGate v${{ steps.ver.outputs.name }} (code ${{ steps.ver.outputs.code }})
+            - 0ms instant action + 10-15ms swipe
+            - Mandatory automatic GitHub update system
+          files: app/build/outputs/apk/release/SwiftGate.apk
+          make_latest: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

@@ -91,6 +91,15 @@ export function App() {
         if (res.control.update) setUpdateInfo(res.control.update);
       }
     });
+    const pollId = window.setInterval(() => {
+      fetchAppControlStatus(false).then((res) => {
+        if (res?.control) {
+          setAppControl(res.control);
+          setUpdateInfo(res.control.update);
+        }
+      });
+    }, 15_000);
+    return () => window.clearInterval(pollId);
   }, [license]);
 
   const isRemoteKilled = Boolean(license.killed || appControl?.killed);
@@ -267,17 +276,47 @@ export function App() {
         </div>
       )}
 
-      {/* Forced Update Banner */}
-      {updateInfo?.forced && effectiveScreen !== 'license' && (
-        <div className="border-b border-[#C62828]/40 bg-[#C62828]/20 px-4 py-2.5 text-center text-xs font-semibold text-white">
-          Zaroori Update v{updateInfo.name} available hai —{' '}
-          <button
-            type="button"
-            onClick={() => setActiveScreen('license')}
-            className="underline hover:text-[#FFB74D]"
-          >
-            Update Karein
-          </button>
+      {/* Non-dismissible Mandatory Update Lock Overlay */}
+      {updateInfo?.forced && (
+        <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/95 p-5">
+          <div className="w-full max-w-md rounded-2xl border border-[#FFB74D]/50 bg-[#1A1A1A] p-6 text-center shadow-2xl">
+            <p className="text-xs font-bold uppercase tracking-widest text-[#FFB74D]">
+              Mandatory Update Required
+            </p>
+            <h2 className="font-display mt-2 text-2xl font-bold text-white">
+              Zaroori Update v{updateInfo.name}
+            </h2>
+            <p className="mt-2 text-sm text-[#CFD8DC]">
+              Ye update karna zaroori hai. Bina update install kiye ye popup nahi hatega aur app nahi chalega.
+            </p>
+            {updateInfo.notes.length > 0 && (
+              <ul className="mt-4 space-y-1 rounded-xl border border-white/10 bg-[#121212] p-3 text-left text-xs text-white">
+                {updateInfo.notes.map((n, i) => (
+                  <li key={i}>• {n}</li>
+                ))}
+              </ul>
+            )}
+            <a
+              href={updateInfo.url}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="mt-5 flex min-h-[48px] w-full items-center justify-center rounded-xl bg-[#2E7D32] px-4 py-3 text-sm font-bold text-white hover:bg-[#388E3C]"
+            >
+              Abhi Update Karein (Download APK)
+            </a>
+            <button
+              type="button"
+              onClick={() => {
+                checkForUpdate(true).then((res) => {
+                  setUpdateInfo(res.info);
+                  showToast(res.status);
+                });
+              }}
+              className="mt-2.5 flex min-h-[42px] w-full items-center justify-center rounded-xl border border-white/15 bg-[#2A2A2A] px-4 py-2 text-xs font-semibold text-[#81C784] hover:bg-[#363636]"
+            >
+              Dobara Check Karein
+            </button>
+          </div>
         </div>
       )}
 

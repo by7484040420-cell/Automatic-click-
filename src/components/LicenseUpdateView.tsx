@@ -115,10 +115,12 @@ export const LicenseUpdateView: React.FC<LicenseUpdateViewProps> = ({
   const [killMode, setKillMode] = useState<'lock' | 'crash'>('lock');
   const [globalKillMessage, setGlobalKillMessage] = useState('');
   const [broadcastMessage, setBroadcastMessage] = useState('');
-  const [pubVersionCode, setPubVersionCode] = useState(4);
-  const [pubVersionName, setPubVersionName] = useState('1.4');
-  const [pubMinVersionCode, setPubMinVersionCode] = useState(1);
-  const [pubDownloadUrl, setPubDownloadUrl] = useState('');
+  const [pubVersionCode, setPubVersionCode] = useState(5);
+  const [pubVersionName, setPubVersionName] = useState('1.5');
+  const [pubMinVersionCode, setPubMinVersionCode] = useState(5);
+  const [pubDownloadUrl, setPubDownloadUrl] = useState(
+    'https://github.com/by7484040420-cell/Automatic-click-/releases/latest/download/SwiftGate.apk'
+  );
   const [pubNotes, setPubNotes] = useState('');
   const [publishBusy, setPublishBusy] = useState(false);
   const [generatedTxt, setGeneratedTxt] = useState('');
@@ -870,7 +872,7 @@ export const LicenseUpdateView: React.FC<LicenseUpdateViewProps> = ({
                           type="url"
                           value={pubDownloadUrl}
                           onChange={(e) => setPubDownloadUrl(e.target.value)}
-                          placeholder="https://github.com/.../releases/latest/download/app-release.apk"
+                          placeholder="https://github.com/by7484040420-cell/Automatic-click-/releases/latest/download/SwiftGate.apk"
                           className="mt-1 h-10 w-full rounded-lg border border-white/15 bg-[#2A2A2A] px-3 text-xs text-white focus:outline-none"
                         />
                       </div>

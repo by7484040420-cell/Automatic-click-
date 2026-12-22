@@ -40,6 +40,10 @@ class AreaPreferenceActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (UpdateManager.enforceKillSwitchIfNeeded(this, this) || UpdateManager.showBlockedNow(this)) {
+            finish()
+            return
+        }
         if (!PermissionManager.isEverythingReady(this)) {
             Toast.makeText(
                 this,

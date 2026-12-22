@@ -127,11 +127,11 @@ function createDefaultAppControl(): AppControlConfig {
     globalKillMessage: 'App abhi Owner dwara temporarily band kiya gaya hai.',
     broadcastMessage: '',
     updateInfo: {
-      versionCode: 3,
-      versionName: '1.3',
-      minVersionCode: 1,
-      downloadUrl: '',
-      notes: '',
+      versionCode: 4,
+      versionName: '1.4',
+      minVersionCode: 4,
+      downloadUrl: 'https://github.com/by7484040420-cell/Automatic-click-/releases/latest/download/SwiftGate.apk',
+      notes: '0ms instant action | 10-15ms swipe | Mandatory auto-update',
       publishedAt: 0,
     },
   };
@@ -489,12 +489,14 @@ const GITHUB_UPDATE_PATH = 'update.txt';
 const GITHUB_UPDATE_MARKER = '#BIPIN-UPDATE';
 
 function buildUpdateTxtContent(ctrl: AppControlConfig): string {
+  const effectiveMin = Math.max(ctrl.updateInfo.minVersionCode, ctrl.updateInfo.versionCode);
   const lines = [
     GITHUB_UPDATE_MARKER,
     `VERSION_CODE=${ctrl.updateInfo.versionCode}`,
     `VERSION_NAME=${ctrl.updateInfo.versionName || String(ctrl.updateInfo.versionCode)}`,
-    `MIN_VERSION=${ctrl.updateInfo.minVersionCode}`,
-    `URL=${ctrl.updateInfo.downloadUrl}`,
+    `MIN_VERSION=${effectiveMin}`,
+    `FORCE_UPDATE=ON`,
+    `URL=${ctrl.updateInfo.downloadUrl || 'https://github.com/by7484040420-cell/Automatic-click-/releases/latest/download/SwiftGate.apk'}`,
     `NOTES=${ctrl.updateInfo.notes.replace(/\r?\n/g, ' | ').trim()}`,
     `KILL_SWITCH=${ctrl.globalKillSwitch ? 'true' : 'false'}`,
     `KILL_MODE=${ctrl.killMode}`,

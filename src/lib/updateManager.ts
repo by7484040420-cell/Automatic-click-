@@ -3,9 +3,11 @@ import { getDeviceId } from './licenseManager';
 
 const UPDATE_URL =
   'https://raw.githubusercontent.com/by7484040420-cell/bipin-licenses/main/update.txt';
+export const DEFAULT_APK_URL =
+  'https://github.com/by7484040420-cell/Automatic-click-/releases/latest/download/SwiftGate.apk';
 const MARKER = '#BIPIN-UPDATE';
-const CURRENT_VERSION_CODE = 3;
-export const CURRENT_VERSION_NAME = '1.3';
+const CURRENT_VERSION_CODE = 4;
+export const CURRENT_VERSION_NAME = '1.4';
 
 const K_SNOOZE_CODE = 'swiftgate_update_snooze_code';
 const K_SNOOZE_UNTIL = 'swiftgate_update_snooze_until';
@@ -27,7 +29,11 @@ export function parseUpdateBody(body: string): (UpdateInfo & {
     m[line.slice(0, idx).trim().toUpperCase()] = line.slice(idx + 1).trim();
   }
   const code = Number.parseInt(m['VERSION_CODE'] ?? '', 10);
-  const url = m['URL'] ?? '';
+  const rawUrl = m['URL'] ?? '';
+  const safeUrl = rawUrl.startsWith('https://') ? rawUrl : code > 0 ? DEFAULT_APK_URL : '';
+  const forceRaw = (m['FORCE_UPDATE'] ?? '').trim().toUpperCase();
+  const forceUpdate = !(forceRaw === 'OFF' || forceRaw === 'FALSE' || forceRaw === '0' || forceRaw === 'NO');
+
   const killRaw = (m['KILL_SWITCH'] ?? '').trim().toLowerCase();
   const killSwitch = killRaw === 'true' || killRaw === 'on' || killRaw === '1' || killRaw === 'crash';
   const killMode =
@@ -37,13 +43,13 @@ export function parseUpdateBody(body: string): (UpdateInfo & {
   const killMessage = m['KILL_MESSAGE'] ?? '';
   const broadcastMessage = m['BROADCAST'] ?? '';
 
-  if (!Number.isFinite(code) || !url.startsWith('https://')) {
+  if (!Number.isFinite(code) || code <= 0 || !safeUrl) {
     if (!killSwitch && !broadcastMessage) return null;
     return {
       code: Number.isFinite(code) ? code : CURRENT_VERSION_CODE,
       name: m['VERSION_NAME'] || CURRENT_VERSION_NAME,
       minCode: Number.parseInt(m['MIN_VERSION'] ?? '0', 10) || 0,
-      url: url.startsWith('https://') ? url : '',
+      url: safeUrl,
       notes: [],
       forced: false,
       killSwitch,
@@ -53,20 +59,22 @@ export function parseUpdateBody(body: string): (UpdateInfo & {
     };
   }
 
-  const minCode = Number.parseInt(m['MIN_VERSION'] ?? '0', 10) || 0;
+  const minCode = Number.parseInt(m['MIN_VERSION'] ?? '', 10);
+  const resolvedMin = Number.isFinite(minCode) ? minCode : forceUpdate ? code : 0;
   const name = m['VERSION_NAME'] || String(code);
   const notes = (m['NOTES'] ?? '')
     .split('|')
     .map((s) => s.trim())
     .filter(Boolean);
+  const newer = code > CURRENT_VERSION_CODE;
 
   return {
     code,
     name,
-    minCode,
-    url,
+    minCode: resolvedMin,
+    url: safeUrl,
     notes,
-    forced: minCode > CURRENT_VERSION_CODE,
+    forced: newer && (forceUpdate || resolvedMin > CURRENT_VERSION_CODE),
     killSwitch,
     killMode,
     killMessage,
@@ -114,15 +122,16 @@ export async function fetchAppControlStatus(ignoreSnooze = false): Promise<{
       };
       const u = data.update;
       let updateInfo: UpdateInfo | null = null;
-      if (u && typeof u.code === 'number' && u.code > CURRENT_VERSION_CODE && u.url?.startsWith('https://')) {
-        const minCode = typeof u.minCode === 'number' ? u.minCode : 0;
-        const forced = minCode > CURRENT_VERSION_CODE;
+      if (u && typeof u.code === 'number' && u.code > CURRENT_VERSION_CODE) {
+        const minCode = typeof u.minCode === 'number' ? u.minCode : u.code;
+        const forced = u.code > CURRENT_VERSION_CODE && (minCode >= u.code || minCode > CURRENT_VERSION_CODE);
+        const safeUrl = u.url?.startsWith('https://') ? u.url : DEFAULT_APK_URL;
         if (ignoreSnooze || forced || !isUpdateSnoozed(u.code)) {
           updateInfo = {
             code: u.code,
             name: u.name || String(u.code),
             minCode,
-            url: u.url,
+            url: safeUrl,
             notes: Array.isArray(u.notes) ? u.notes : [],
             forced,
           };
@@ -204,4 +213,3 @@ export async function checkForUpdate(ignoreSnooze = false): Promise<{
     return { info: null, status: 'Update server se connect nahi ho paya' };
   }
 }
-

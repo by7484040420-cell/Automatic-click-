@@ -28,6 +28,10 @@ class MainActivity : AppCompatActivity() {
         if (UpdateManager.enforceKillSwitchIfNeeded(this, this)) {
             return
         }
+        if (UpdateManager.showBlockedNow(this)) {
+            finish()
+            return
+        }
         // APPROVAL: bina approval ke app ki asli screen nahi khulegi
         if (!LicenseManager.isActive(this)) {
             startActivity(Intent(this, LicenseActivity::class.java))
@@ -100,6 +104,9 @@ class MainActivity : AppCompatActivity() {
         if (UpdateManager.enforceKillSwitchIfNeeded(this, this)) {
             return
         }
+        if (UpdateManager.showBlockedNow(this)) {
+            return
+        }
         if (!LicenseManager.isActive(this)) {
             startActivity(Intent(this, LicenseActivity::class.java))
             finish()
@@ -109,7 +116,13 @@ class MainActivity : AppCompatActivity() {
         val allReady = PermissionManager.isEverythingReady(this)
         val runningNow = allReady && !AreaPrefs.isPaused(this)
         val now = System.currentTimeMillis()
-        if (now - lastResumeSyncAt >= 60_000L) {
+        // Always fast-check GitHub update.txt on resume
+        UpdateManager.checkAndPrompt(this) {
+            if (!isFinishing && !isDestroyed && UpdateManager.isBlocked(this)) {
+                UpdateManager.showBlockedNow(this)
+            }
+        }
+        if (now - lastResumeSyncAt >= 15_000L) {
             lastResumeSyncAt = now
             LicenseManager.sendHeartbeatAsync(
                 ctx = this,
@@ -119,10 +132,10 @@ class MainActivity : AppCompatActivity() {
             ) {
                 if (isFinishing || isDestroyed) return@sendHeartbeatAsync
                 if (UpdateManager.enforceKillSwitchIfNeeded(this, this)) return@sendHeartbeatAsync
+                if (UpdateManager.showBlockedNow(this)) return@sendHeartbeatAsync
                 runCatching { applyWarnAndBroadcast() }
             }
             LicenseManager.refreshAsync(this)
-            UpdateManager.checkAndPrompt(this)
         }
         runCatching { applyWarnAndBroadcast() }
         runCatching { SwipeZone.ensureAutoCalibrated(this) }
@@ -162,6 +175,11 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun toggleStartStop() {
+        if (UpdateManager.showBlockedNow(this)) {
+            Toast.makeText(this, "Pehle naya update install karein!", Toast.LENGTH_LONG).show()
+            return
+        }
+        UpdateManager.checkAndPrompt(this)
         if (!PermissionManager.isEverythingReady(this)) {
             AreaPrefs.setPaused(this, true)
             val missing = PermissionManager.missingSettingsList(this).joinToString(", ")

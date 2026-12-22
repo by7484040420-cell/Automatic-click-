@@ -71,6 +71,9 @@ class PermissionSetupActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        if (UpdateManager.enforceKillSwitchIfNeeded(this, this) || UpdateManager.showBlockedNow(this)) {
+            return
+        }
         SetupWizard.runNext(this)
         refreshStatuses()
     }
