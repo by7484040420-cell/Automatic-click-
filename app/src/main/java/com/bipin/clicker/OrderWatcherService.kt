@@ -35,15 +35,15 @@ class OrderWatcherService : AccessibilityService() {
 
         private const val FAST_RETRY_MS = 1L
         private const val FAST_RETRY_WINDOW_MS = 900L
-        private const val RISE_WATCH_MS = 1L
-        private const val ACTIVE_WATCH_IDLE_MS = 5L
-        private const val ACTIVE_WATCH_TURBO_MS = 2L
+        private const val RISE_WATCH_MS = 0L
+        private const val ACTIVE_WATCH_IDLE_MS = 1L
+        private const val ACTIVE_WATCH_TURBO_MS = 0L
         private const val CLICK_COOLDOWN_MS = 0L
         private const val SAME_ORDER_RETRY_COOLDOWN_MS = 0L
-        private const val OCR_INTERVAL_MS = 12L
+        private const val OCR_INTERVAL_MS = 0L
         private const val OCR_TURBO_INTERVAL_MS = 0L
-        private const val OCR_RATE_LIMIT_IDLE_MS = 60L
-        private const val OCR_RATE_LIMIT_TURBO_MS = 20L
+        private const val OCR_RATE_LIMIT_IDLE_MS = 16L
+        private const val OCR_RATE_LIMIT_TURBO_MS = 0L
         // Ek order (popup) par fast retry limit
         private const val MAX_TRIES_PER_POPUP = 16
         // Ultra-fast 5ms instant full swipe (0ms wait + 5ms stroke)
@@ -236,10 +236,10 @@ class OrderWatcherService : AccessibilityService() {
                 else -> "OFF"
             }
         )
-        // Continuous ultra-fast active-app watchdog (5ms idle / 2ms turbo)
-        handler.postDelayed(activeWatchRunnable, ACTIVE_WATCH_IDLE_MS)
-        // OCR loop: screen ke PIXELS se text padhta hai (photo/screenshot/camera me dikhi screen bhi)
-        handler.postDelayed(ocrRunnable, 15L)
+        // Continuous ultra-fast live Accessibility watchdog (1ms idle / 0ms turbo)
+        handler.postAtFrontOfQueue(activeWatchRunnable)
+        // OCR loop: 0ms instant start (live tree hamesha pehle chalega, OCR parallel backup)
+        handler.postAtFrontOfQueue(ocrRunnable)
 
         // Sabhi settings ready hon to Floating Bubble khud-ba-khud ON kar do
         try {
@@ -321,14 +321,16 @@ class OrderWatcherService : AccessibilityService() {
             AccessibilityEvent.TYPE_VIEW_FOCUSED,
             AccessibilityEvent.TYPE_VIEW_SCROLLED -> {
                 val acted = scanNow(forceImmediate = true)
-                if (!acted &&
-                    (evType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
-                        evType == AccessibilityEvent.TYPE_WINDOWS_CHANGED ||
-                        evType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED)
+                if (acted) {
+                    // Live order turant uth gaya! Pending OCR kick hata do taaki study me time waste na ho
+                    handler.removeCallbacks(ocrRunnable)
+                } else if (evType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
+                    evType == AccessibilityEvent.TYPE_WINDOWS_CHANGED ||
+                    evType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED
                 ) {
                     val nowUp = SystemClock.uptimeMillis()
                     turboOcrUntil = maxOf(turboOcrUntil, nowUp + 1200L)
-                    if (!ocrBusy && nowUp - lastEventOcrKickAt >= 2L) {
+                    if (!ocrBusy) {
                         lastEventOcrKickAt = nowUp
                         scheduleNextOcr(0L)
                     }
@@ -438,9 +440,10 @@ class OrderWatcherService : AccessibilityService() {
                     lastActionAt = now
                     riseWatchRunning = false
                     turboOcrUntil = 0L
+                    handler.removeCallbacks(ocrRunnable)
                     startVerifyRetry(lastSwipeDurationMs)
                     setStatus("ORDER UTHA RAHA")
-                    reportDebug("ORDER UTHA RAHA - 0ms wait, ${lastSwipeDurationMs}ms swipe bheja")
+                    reportDebug("ORDER UTHA RAHA - 0ms live action, ${lastSwipeDurationMs}ms swipe bheja")
                     return true
                 } else {
                     reportDebug("Accept control nahi mila - fast retry chal raha hai")
@@ -470,15 +473,6 @@ class OrderWatcherService : AccessibilityService() {
         if (!PermissionManager.isEverythingReadyFast(applicationContext)) return false
 
         val tNow = SystemClock.uptimeMillis()
-        val hasWarmMatch = lastPreMatch?.let { it.matched && (tNow - it.lastSeenUptime) < 1200L } == true
-        val minInterval = if (forceImmediate || hasWarmMatch) 0L else 1L
-        if (minInterval > 0L && tNow - lastScanAt < minInterval) {
-            if (!pendingScanScheduled) {
-                pendingScanScheduled = true
-                handler.postDelayed(pendingScanRunnable, 1L)
-            }
-            return false
-        }
         if (pendingScanScheduled) {
             pendingScanScheduled = false
             handler.removeCallbacks(pendingScanRunnable)
@@ -917,9 +911,19 @@ class OrderWatcherService : AccessibilityService() {
         }
     }
 
+    @Volatile private var ocrPendingImmediate = false
+
     private fun scheduleNextOcr(delayMs: Long = OCR_INTERVAL_MS) {
         handler.removeCallbacks(ocrRunnable)
-        handler.postDelayed(ocrRunnable, delayMs)
+        if (delayMs <= 0L) {
+            if (ocrBusy) {
+                ocrPendingImmediate = true
+                return
+            }
+            handler.postAtFrontOfQueue(ocrRunnable)
+        } else {
+            handler.postDelayed(ocrRunnable, delayMs)
+        }
     }
 
     private fun nextOcrDelayMs(): Long {
@@ -964,8 +968,10 @@ class OrderWatcherService : AccessibilityService() {
             }
             return
         }
-        if (verifyAttemptsLeft > 0 || SystemClock.uptimeMillis() < slideInFlightUntil) {
-            scheduleNextOcr(2L)
+        val nowUp = SystemClock.uptimeMillis()
+        if (verifyAttemptsLeft > 0 || nowUp < slideInFlightUntil) {
+            val waitMs = if (nowUp < slideInFlightUntil) (slideInFlightUntil - nowUp).coerceAtLeast(1L) else 1L
+            scheduleNextOcr(waitMs)
             return
         }
         val pm = getSystemService(PowerManager::class.java)
@@ -976,10 +982,11 @@ class OrderWatcherService : AccessibilityService() {
 
         synchronized(ocrLock) {
             if (ocrBusy) {
-                scheduleNextOcr(2L)
+                ocrPendingImmediate = true
                 return
             }
             ocrBusy = true
+            ocrPendingImmediate = false
         }
         val ignoreAboveY = DebugOverlay.occupiedBottomPx()
         ScreenOcrScanner.capture(this) { res, err ->
@@ -990,13 +997,25 @@ class OrderWatcherService : AccessibilityService() {
                     if (err != null && !isRateLimited) reportDebug("OCR: $err")
                     val turboActive = SystemClock.uptimeMillis() < turboOcrUntil
                     val delay = when {
-                        isRateLimited && turboActive -> OCR_RATE_LIMIT_TURBO_MS
+                        isRateLimited && turboActive -> 1L
                         isRateLimited -> OCR_RATE_LIMIT_IDLE_MS
+                        ocrPendingImmediate -> 0L
                         else -> nextOcrDelayMs()
                     }
+                    ocrPendingImmediate = false
                     scheduleNextOcr(delay)
                 }
             } else {
+                // Live Accessibility swipe pehle hi fire ho chuka ho to OCR study turant skip (0ms waste!)
+                if (verifyAttemptsLeft > 0 || SystemClock.uptimeMillis() < slideInFlightUntil) {
+                    try { res.bitmap.recycle() } catch (_: Exception) {}
+                    handler.post {
+                        ocrBusy = false
+                        ocrPendingImmediate = false
+                        scheduleNextOcr(1L)
+                    }
+                    return@capture
+                }
                 // Background executor thread par hi card match + pixel slider scan complete karo
                 // taaki main thread ke front par 0ms wait me dispatchGesture bheja ja sake!
                 var action: OcrSwipeAction? = null
@@ -1013,6 +1032,8 @@ class OrderWatcherService : AccessibilityService() {
 
                 val commit = Runnable {
                     ocrBusy = false
+                    val kickNow = ocrPendingImmediate
+                    ocrPendingImmediate = false
                     if (preMatchedEarly) {
                         startRiseWatch()
                         setStatus("ORDER PRE-MATCHED")
@@ -1020,7 +1041,7 @@ class OrderWatcherService : AccessibilityService() {
                     if (action != null) {
                         executePreparedOcrAction(action)
                     }
-                    scheduleNextOcr(nextOcrDelayMs())
+                    scheduleNextOcr(if (kickNow) 0L else nextOcrDelayMs())
                 }
                 if (action != null) {
                     handler.postAtFrontOfQueue(commit)

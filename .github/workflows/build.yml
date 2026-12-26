@@ -91,7 +91,7 @@ jobs:
           name: SwiftGate v${{ steps.ver.outputs.name }}
           body: |
             SwiftGate v${{ steps.ver.outputs.name }} (code ${{ steps.ver.outputs.code }})
-            - 5ms ultra-fast order detection & swipe
+            - 0ms live + OCR instant detection & 5ms swipe
             - Signed Release APK (non-debuggable, zip-aligned)
             - Hardened mandatory auto-update with SHA-256 verification
           files: |
