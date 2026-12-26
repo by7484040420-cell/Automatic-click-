@@ -38,7 +38,7 @@ object SwipeZone {
     var service: AccessibilityService? = null
 
     private const val PREFS = "swipe_zone"
-    private const val AUTO_ZONE_VERSION = 6
+    private const val AUTO_ZONE_VERSION = 7
 
     @Volatile private var cachedDims: Pair<Int, Int>? = null
     @Volatile private var cachedDimsAtUptime: Long = 0L
@@ -136,15 +136,16 @@ object SwipeZone {
         // Account for notch/status-bar height, font scaling, and narrow screens wrapping addresses
         val narrowShiftPx = if (widthDp < 355f) 18f * density else 0f
         val fontShiftPx = (fontScale - 1f) * 34f * density
-        val dpBasedY = (358f * density) + statusBarPx + narrowShiftPx + fontShiftPx
+        val dpBasedY = (376f * density) + statusBarPx + narrowShiftPx + fontShiftPx
 
+        // Real Porter modal slider ("» Accept in 8s") sits right around 51.5% - 53% of screen height
         val ratioBasedY = when {
-            aspect >= 2.10f -> h * 0.495f
-            aspect >= 1.95f -> h * 0.485f
-            aspect >= 1.80f -> h * 0.490f
-            else -> h * 0.510f
+            aspect >= 2.10f -> h * 0.525f
+            aspect >= 1.95f -> h * 0.518f
+            aspect >= 1.80f -> h * 0.512f
+            else -> h * 0.520f
         }
-        val zy = ((dpBasedY + ratioBasedY) * 0.5f).coerceIn(h * 0.36f, h * 0.64f)
+        val zy = ((dpBasedY + ratioBasedY) * 0.5f).coerceIn(h * 0.40f, h * 0.66f)
 
         return Zone(sx, ex, zy)
     }

@@ -33,7 +33,15 @@ object ScreenOcrScanner {
     private val recognizer by lazy {
         TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
     }
-    private val executor = Executors.newSingleThreadExecutor()
+    private val executor = Executors.newSingleThreadExecutor { r ->
+        Thread({
+            try {
+                android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_MORE_FAVORABLE)
+            } catch (_: Exception) {
+            }
+            r.run()
+        }, "SwiftGate-OCR").apply { isDaemon = true }
+    }
     private val scalePaint = Paint(Paint.FILTER_BITMAP_FLAG)
     private var reusableOcrBmp: Bitmap? = null
     private var reusableCanvas: Canvas? = null

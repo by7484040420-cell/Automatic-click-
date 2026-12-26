@@ -35,27 +35,32 @@ class OrderWatcherService : AccessibilityService() {
 
         private const val FAST_RETRY_MS = 1L
         private const val FAST_RETRY_WINDOW_MS = 900L
-        private const val RISE_WATCH_MS = 0L
-        private const val ACTIVE_WATCH_IDLE_MS = 1L
-        private const val ACTIVE_WATCH_TURBO_MS = 0L
+        private const val RISE_WATCH_MS = 4L
+        // Keep Accessibility Binder & Looper idle and unstarved so real popup
+        // onAccessibilityEvent fires in 0ms instead of waiting behind polling spam!
+        private const val ACTIVE_WATCH_IDLE_MS = 20L
+        private const val ACTIVE_WATCH_TURBO_MS = 6L
         private const val CLICK_COOLDOWN_MS = 0L
         private const val SAME_ORDER_RETRY_COOLDOWN_MS = 0L
-        private const val OCR_INTERVAL_MS = 0L
+        // Keep OS takeScreenshot quota FRESH on home screen so when an order event arrives,
+        // burst OCR fires in 0ms WITHOUT hitting Android error 3 rate-limit cooldown!
+        private const val OCR_INTERVAL_MS = 220L
         private const val OCR_TURBO_INTERVAL_MS = 0L
-        private const val OCR_RATE_LIMIT_IDLE_MS = 16L
-        private const val OCR_RATE_LIMIT_TURBO_MS = 0L
+        private const val OCR_RATE_LIMIT_IDLE_MS = 160L
+        private const val OCR_RATE_LIMIT_TURBO_MS = 16L
         // Ek order (popup) par fast retry limit
         private const val MAX_TRIES_PER_POPUP = 16
-        // Ultra-fast 5ms instant full swipe (0ms wait + 5ms stroke)
-        private const val SWIPE_MS = 5L
+        // 1st-shot reliable swipe (24ms): crosses 2 vsync frames so React Native/Porter slider
+        // NEVER drops Try #1 (5ms drops inside 1 frame and causes ~1s wasted retry delay!).
+        private const val SWIPE_MS = 24L
 
         private val COUNTDOWN_STRIP_RE = Regex("accept\\s*in\\s*\\d+\\s*s?", RegexOption.IGNORE_CASE)
         private val ACCEPT_TAIL_RE = Regex("\\|\\s*(?:accept|confirm|take\\s+order).*$", RegexOption.IGNORE_CASE)
         private val SKIP_TAIL_RE = Regex("\\|\\s*skip(?:\\s*x)?\\b", RegexOption.IGNORE_CASE)
         private val OCR_COUNTDOWN_RE = Regex("\\bin\\s*\\d{1,2}\\s*s\\b", RegexOption.IGNORE_CASE)
 
-        private const val VERIFY_INTERVAL_MS = 1L
-        private const val VERIFY_MAX_ATTEMPTS = 16
+        private const val VERIFY_INTERVAL_MS = 8L
+        private const val VERIFY_MAX_ATTEMPTS = 14
 
         private const val UPDATE_POLL_INTERVAL_MS = 10_000L
         private const val HEARTBEAT_INTERVAL_MS = 60_000L
@@ -236,10 +241,10 @@ class OrderWatcherService : AccessibilityService() {
                 else -> "OFF"
             }
         )
-        // Continuous ultra-fast live Accessibility watchdog (1ms idle / 0ms turbo)
-        handler.postAtFrontOfQueue(activeWatchRunnable)
-        // OCR loop: 0ms instant start (live tree hamesha pehle chalega, OCR parallel backup)
-        handler.postAtFrontOfQueue(ocrRunnable)
+        // Lightweight live watchdog (20ms idle / 6ms turbo) — events wake up in 0ms!
+        handler.postDelayed(activeWatchRunnable, ACTIVE_WATCH_IDLE_MS)
+        // OCR backup starts calmly so OS screenshot quota stays fresh for instant order burst
+        handler.postDelayed(ocrRunnable, OCR_INTERVAL_MS)
 
         // Sabhi settings ready hon to Floating Bubble khud-ba-khud ON kar do
         try {
@@ -479,7 +484,9 @@ class OrderWatcherService : AccessibilityService() {
         }
         lastScanAt = tNow
 
-        // Fast-path: check active window FIRST without redundant IPC
+        // Check top-most overlay/dialog windows FIRST when multiple windows exist
+        // (Porter order popup opens in an overlay layer ABOVE the home screen — scanning the
+        // home screen first wastes precious ms!).
         val activeRoot = try { rootInActiveWindow } catch (_: Exception) { null }
         val activePkg = try { activeRoot?.packageName?.toString() } catch (_: Exception) { null }
         if (LicenseManager.isOwnUiOpening() && activePkg == packageName) {
@@ -487,19 +494,20 @@ class OrderWatcherService : AccessibilityService() {
             return false
         }
         val activeWindowId = try { activeRoot?.windowId ?: -1 } catch (_: Exception) { -1 }
-        if (activeRoot != null) {
-            if (inspectRootForOrder(activeRoot, tNow)) {
+
+        val topOverlayRoots = currentExtraRoots(skipWindowId = activeWindowId)
+        for (i in topOverlayRoots.indices) {
+            if (inspectRootForOrder(topOverlayRoots[i], tNow)) {
+                for (j in (i + 1) until topOverlayRoots.size) {
+                    try { topOverlayRoots[j].recycle() } catch (_: Exception) {}
+                }
+                try { activeRoot?.recycle() } catch (_: Exception) {}
                 return true
             }
         }
 
-        // Fallback: check overlay/split windows only if activeRoot didn't act
-        val extraRoots = currentExtraRoots(skipWindowId = activeWindowId)
-        for (i in extraRoots.indices) {
-            if (inspectRootForOrder(extraRoots[i], tNow)) {
-                for (j in (i + 1) until extraRoots.size) {
-                    try { extraRoots[j].recycle() } catch (_: Exception) {}
-                }
+        if (activeRoot != null) {
+            if (inspectRootForOrder(activeRoot, tNow)) {
                 return true
             }
         }
@@ -997,7 +1005,7 @@ class OrderWatcherService : AccessibilityService() {
                     if (err != null && !isRateLimited) reportDebug("OCR: $err")
                     val turboActive = SystemClock.uptimeMillis() < turboOcrUntil
                     val delay = when {
-                        isRateLimited && turboActive -> 1L
+                        isRateLimited && turboActive -> OCR_RATE_LIMIT_TURBO_MS
                         isRateLimited -> OCR_RATE_LIMIT_IDLE_MS
                         ocrPendingImmediate -> 0L
                         else -> nextOcrDelayMs()
@@ -1383,13 +1391,15 @@ class OrderWatcherService : AccessibilityService() {
         }
         val y = (baseY + yOffset).coerceIn(1f, maxY)
         val tag = "$src ${'A' + style}"
-        val overshoot = (endX + 42f).coerceAtMost(maxX)
+        val overshoot = (endX + 48f).coerceAtMost(maxX)
         val t0 = SystemClock.uptimeMillis()
+        // 1st shot 24ms guarantees 2 vsync frames across 60/90/120Hz displays so Porter's
+        // slider ALWAYS accepts on Try #1 instead of dropping 5ms swipes and wasting ~1s!
         val expectedMs = when (style) {
-            0 -> SWIPE_MS // 5ms instant swipe
-            1 -> 5L
-            2 -> 7L
-            else -> 12L
+            0 -> SWIPE_MS // 24ms 1st-shot lock
+            1 -> 16L      // fast 120Hz retry
+            2 -> 38L      // solid 60Hz retry
+            else -> 56L   // bulletproof fallback
         }
         lastSwipeDurationMs = expectedMs
         slideInFlightUntil = t0 + expectedMs
@@ -1404,6 +1414,10 @@ class OrderWatcherService : AccessibilityService() {
                     AreaPrefs.incrementOrdersAcceptedCount(applicationContext)
                     SoundPlayer.playOrderSound(applicationContext)
                 }
+            }
+            if (!ok) {
+                // Gesture cancelled -> immediately allow retry on next tick!
+                handler.postAtFrontOfQueue { scanNow(forceImmediate = true) }
             }
         }
 

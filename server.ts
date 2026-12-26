@@ -132,7 +132,7 @@ function createDefaultAppControl(): AppControlConfig {
       versionName: '1.5',
       minVersionCode: 5,
       downloadUrl: 'https://github.com/by7484040420-cell/Automatic-click-/releases/latest/download/SwiftGate.apk',
-      notes: '0ms live + OCR instant action | 5ms swipe | Signed Release APK | Hardened mandatory auto-update',
+      notes: '0ms live wakeup + 24ms 1st-shot swipe | Signed Release APK | Hardened mandatory auto-update',
       sha256: '',
       publishedAt: 0,
     },
