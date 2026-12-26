@@ -845,7 +845,7 @@ export const LicenseUpdateView: React.FC<LicenseUpdateViewProps> = ({
                           type="text"
                           value={pubVersionName}
                           onChange={(e) => setPubVersionName(e.target.value)}
-                          placeholder="1.4"
+                          placeholder="1.5"
                           className="font-mono-tabular mt-1 h-10 w-full rounded-lg border border-white/15 bg-[#2A2A2A] px-3 text-xs text-white focus:outline-none"
                         />
                       </div>

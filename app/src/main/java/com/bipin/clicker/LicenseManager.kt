@@ -377,6 +377,7 @@ object LicenseManager {
                     val uName = upd?.optString("name", "") ?: ""
                     val uMin = upd?.optInt("minCode", 0) ?: 0
                     val uUrl = upd?.optString("url", "") ?: ""
+                    val uSha256 = upd?.optString("sha256", "") ?: ""
                     val uNotesArr = upd?.optJSONArray("notes")
                     val uNotes = mutableListOf<String>()
                     if (uNotesArr != null) {
@@ -396,7 +397,8 @@ object LicenseManager {
                         updateName = uName,
                         minCode = uMin,
                         url = uUrl,
-                        notes = uNotes
+                        notes = uNotes,
+                        sha256 = uSha256
                     )
 
                     if (!killed && licenseActive && exp > 0L) {

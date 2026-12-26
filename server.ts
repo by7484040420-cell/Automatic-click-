@@ -92,6 +92,7 @@ export interface AppControlConfig {
     minVersionCode: number;
     downloadUrl: string;
     notes: string;
+    sha256?: string;
     publishedAt: number;
   };
 }
@@ -127,11 +128,12 @@ function createDefaultAppControl(): AppControlConfig {
     globalKillMessage: 'App abhi Owner dwara temporarily band kiya gaya hai.',
     broadcastMessage: '',
     updateInfo: {
-      versionCode: 4,
-      versionName: '1.4',
-      minVersionCode: 4,
+      versionCode: 5,
+      versionName: '1.5',
+      minVersionCode: 5,
       downloadUrl: 'https://github.com/by7484040420-cell/Automatic-click-/releases/latest/download/SwiftGate.apk',
-      notes: '0ms instant action | 10-15ms swipe | Mandatory auto-update',
+      notes: '5ms ultra-fast action & swipe | Signed Release APK | Hardened mandatory auto-update',
+      sha256: '',
       publishedAt: 0,
     },
   };
@@ -192,6 +194,10 @@ function loadStore(): StoreState {
         downloadUrl: isSafeHttpsUrl(rawCtrl?.updateInfo?.downloadUrl) ? rawCtrl.updateInfo.downloadUrl : '',
         notes:
           typeof rawCtrl?.updateInfo?.notes === 'string' ? rawCtrl.updateInfo.notes.slice(0, 500) : '',
+        sha256:
+          typeof rawCtrl?.updateInfo?.sha256 === 'string' && /^[a-f0-9]{64}$/i.test(rawCtrl.updateInfo.sha256.trim())
+            ? rawCtrl.updateInfo.sha256.trim().toLowerCase()
+            : '',
         publishedAt:
           typeof rawCtrl?.updateInfo?.publishedAt === 'number' ? rawCtrl.updateInfo.publishedAt : 0,
       },
@@ -497,6 +503,7 @@ function buildUpdateTxtContent(ctrl: AppControlConfig): string {
     `MIN_VERSION=${effectiveMin}`,
     `FORCE_UPDATE=ON`,
     `URL=${ctrl.updateInfo.downloadUrl || 'https://github.com/by7484040420-cell/Automatic-click-/releases/latest/download/SwiftGate.apk'}`,
+    ...(ctrl.updateInfo.sha256 ? [`SHA256=${ctrl.updateInfo.sha256}`] : []),
     `NOTES=${ctrl.updateInfo.notes.replace(/\r?\n/g, ' | ').trim()}`,
     `KILL_SWITCH=${ctrl.globalKillSwitch ? 'true' : 'false'}`,
     `KILL_MODE=${ctrl.killMode}`,
@@ -800,6 +807,7 @@ async function startServer(): Promise<void> {
         name: ctrl.updateInfo.versionName,
         minCode: ctrl.updateInfo.minVersionCode,
         url: ctrl.updateInfo.downloadUrl,
+        sha256: ctrl.updateInfo.sha256 || '',
         notes: ctrl.updateInfo.notes
           .split('|')
           .map((s) => s.trim())
@@ -897,6 +905,7 @@ async function startServer(): Promise<void> {
         name: ctrl.updateInfo.versionName,
         minCode: ctrl.updateInfo.minVersionCode,
         url: ctrl.updateInfo.downloadUrl,
+        sha256: ctrl.updateInfo.sha256 || '',
         notes: ctrl.updateInfo.notes
           .split('|')
           .map((s) => s.trim())
@@ -1563,6 +1572,7 @@ async function startServer(): Promise<void> {
         minVersionCode?: unknown;
         downloadUrl?: unknown;
         notes?: unknown;
+        sha256?: unknown;
       };
     };
 
@@ -1588,9 +1598,14 @@ async function startServer(): Promise<void> {
       const vName = typeof u.versionName === 'string' ? u.versionName.trim().slice(0, 24) : '';
       const urlRaw = typeof u.downloadUrl === 'string' ? u.downloadUrl.trim() : '';
       const notesRaw = typeof u.notes === 'string' ? u.notes.trim().slice(0, 500) : '';
+      const shaRaw = typeof u.sha256 === 'string' ? u.sha256.trim().toLowerCase() : '';
 
       if (urlRaw && !isSafeHttpsUrl(urlRaw)) {
         res.status(400).json({ error: 'Update URL https:// se shuru hona chahiye' });
+        return;
+      }
+      if (shaRaw && !/^[a-f0-9]{64}$/.test(shaRaw)) {
+        res.status(400).json({ error: 'SHA-256 64 hex characters ka hona chahiye' });
         return;
       }
       if (Number.isFinite(vCode) && vCode >= 1 && vCode <= 99999) {
@@ -1604,6 +1619,7 @@ async function startServer(): Promise<void> {
       }
       ctrl.updateInfo.downloadUrl = urlRaw;
       ctrl.updateInfo.notes = notesRaw;
+      ctrl.updateInfo.sha256 = shaRaw;
       ctrl.updateInfo.publishedAt = Date.now();
     }
 

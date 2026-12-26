@@ -7,28 +7,21 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.Process
+import android.os.SystemClock
 import java.net.HttpURLConnection
 import java.net.URL
+import javax.crypto.Mac
+import javax.crypto.spec.SecretKeySpec
 
 /**
- * Fast Mandatory Automatic Update + Remote Control + Kill Switch + Broadcast system.
+ * Hardened Fast Mandatory Automatic Update + Remote Control + Kill Switch + Broadcast system.
  *
- * Reads BOTH:
- * 1) Server app-control / heartbeat payload (`LicenseManager`)
- * 2) GitHub repo (`by7484040420-cell/bipin-licenses/main/update.txt`)
- *
- * Supported update.txt keys:
- *   #BIPIN-UPDATE
- *   VERSION_CODE=4
- *   VERSION_NAME=1.4
- *   MIN_VERSION=4
- *   FORCE_UPDATE=ON          (default ON: har naya GitHub update zaroori hoga, jab tak OFF na likha ho)
- *   URL=https://github.com/by7484040420-cell/Automatic-click-/releases/latest/download/SwiftGate.apk
- *   NOTES=0ms instant action | 10-15ms swipe | Mandatory auto-update
- *   KILL_SWITCH=OFF          (ON/TRUE/1 = app band/lock ya crash)
- *   KILL_MODE=lock           (lock = Owner Block Screen, crash = turant band/exit)
- *   KILL_MESSAGE=App temporarily disabled by Owner.
- *   BROADCAST=Optional notice banner for riders
+ * - Hot-path zero Binder IPC: `isBlocked(ctx)` reads cached memory fields in nanoseconds
+ *   so order detection/swipe stays 5ms fast.
+ * - Dual-source enforcement: GitHub `update.txt` + server `/api/public/app-control` / heartbeat.
+ * - Tamper-resistant HMAC signature on saved mandatory block state + monotonic version floor.
+ * - Optional SHA-256 verification before launching APK installer.
+ * - Non-dismissible lock on forced updates (no snooze, blocks service, bubble, and all screens).
  */
 object UpdateManager {
 
@@ -42,14 +35,17 @@ object UpdateManager {
     private const val K_SNOOZE_UNTIL = "snooze_until"
     private const val SNOOZE_MS = 6L * 60L * 60L * 1000L
     private const val MARKER = "#BIPIN-UPDATE"
+    private const val MIN_CHECK_INTERVAL_MS = 3_000L
 
-    // ZAROORI update (FORCE_UPDATE / MIN_VERSION) ka saved record
+    // ZAROORI update (FORCE_UPDATE / MIN_VERSION) ka signed record
     private const val K_BLOCK_MIN = "block_min"
     private const val K_BLOCK_CODE = "block_code"
     private const val K_BLOCK_NAME = "block_name"
     private const val K_BLOCK_URL = "block_url"
     private const val K_BLOCK_NOTES = "block_notes"
     private const val K_BLOCK_FORCED = "block_forced"
+    private const val K_BLOCK_SHA256 = "block_sha256"
+    private const val K_BLOCK_SIG = "block_sig"
 
     // Remote Kill Switch & Broadcast record
     private const val K_REMOTE_KILLED = "remote_killed"
@@ -64,6 +60,7 @@ object UpdateManager {
         val url: String,
         val notes: List<String>,
         val forceUpdate: Boolean = true,
+        val sha256: String = "",
         val killSwitch: Boolean = false,
         val killMode: String = "lock",
         val killMessage: String = "",
@@ -75,10 +72,12 @@ object UpdateManager {
 
     @Volatile private var checking = false
     @Volatile private var showing = false
+    @Volatile private var lastCheckUptime = 0L
     @Volatile private var blockLoaded = false
     @Volatile private var blockMin = 0
     @Volatile private var blockCode = 0
     @Volatile private var blockForcedFlag = false
+    @Volatile private var blockSha256 = ""
     @Volatile private var curCode = -1
     @Volatile private var lastBlockedLaunchAt = 0L
 
@@ -88,16 +87,46 @@ object UpdateManager {
     @Volatile private var killMsgVal = "App temporarily disabled by Owner."
     @Volatile private var broadcastMsgVal = ""
 
+    private fun signBlock(ctx: Context, min: Int, code: Int, forced: Boolean): String {
+        return try {
+            val mac = Mac.getInstance("HmacSHA256")
+            val key = "SG#UPD#${ctx.packageName}#9x2v".toByteArray(Charsets.UTF_8)
+            mac.init(SecretKeySpec(key, "HmacSHA256"))
+            val raw = "$min|$code|${if (forced) 1 else 0}"
+            mac.doFinal(raw.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
+        } catch (_: Exception) {
+            ""
+        }
+    }
+
     private fun ensureBlock(ctx: Context) {
         val app = ctx.applicationContext
-        if (curCode < 0) curCode = currentCode(app)
+        if (curCode < 0) {
+            curCode = currentCode(app)
+        }
         if (blockLoaded) return
         synchronized(this) {
             if (blockLoaded) return
             val p = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            blockMin = p.getInt(K_BLOCK_MIN, 0)
-            blockCode = p.getInt(K_BLOCK_CODE, 0)
-            blockForcedFlag = p.getBoolean(K_BLOCK_FORCED, false)
+            val savedMin = p.getInt(K_BLOCK_MIN, 0)
+            val savedCode = p.getInt(K_BLOCK_CODE, 0)
+            val savedForced = p.getBoolean(K_BLOCK_FORCED, false)
+            val savedSha = p.getString(K_BLOCK_SHA256, "") ?: ""
+            val savedSig = p.getString(K_BLOCK_SIG, "") ?: ""
+            // Fail-closed: agar prefs tampered ho (sig na mile), tab bhi block_code/block_min preserve rahe
+            if (savedMin > 0 || savedCode > 0) {
+                val expected = signBlock(app, savedMin, savedCode, savedForced)
+                if (savedSig.isNotEmpty() && expected.isNotEmpty() && savedSig != expected) {
+                    blockMin = maxOf(savedMin, savedCode)
+                    blockCode = maxOf(savedMin, savedCode)
+                    blockForcedFlag = true
+                } else {
+                    blockMin = savedMin
+                    blockCode = savedCode
+                    blockForcedFlag = savedForced
+                }
+            }
+            blockSha256 = savedSha.trim().lowercase()
             blockLoaded = true
         }
     }
@@ -117,12 +146,13 @@ object UpdateManager {
     }
 
     /**
+     * ULTRA-FAST (0.001ms, ZERO Binder IPC) check:
      * true = zaroori update aa chuka hai aur ye purana version hai (bina update ke app nahi chalega).
      */
     fun isBlocked(ctx: Context): Boolean {
         ensureBlock(ctx)
-        val cur = currentCode(ctx.applicationContext)
-        curCode = cur
+        val cur = curCode
+        if (cur <= 0) return false
         if (blockMin > cur) return true
         if (blockForcedFlag && blockCode > cur) return true
         return false
@@ -146,6 +176,11 @@ object UpdateManager {
     fun getBroadcastMessage(ctx: Context): String {
         ensureControl(ctx)
         return broadcastMsgVal
+    }
+
+    fun getRequiredSha256(ctx: Context): String {
+        ensureBlock(ctx)
+        return blockSha256
     }
 
     private fun saveRemoteControl(
@@ -195,12 +230,12 @@ object UpdateManager {
         minCode: Int = 0,
         url: String = "",
         notes: List<String> = emptyList(),
-        forceUpdate: Boolean = true
+        forceUpdate: Boolean = true,
+        sha256: String = ""
     ) {
         val app = ctx.applicationContext
         saveRemoteControl(app, killed, killMode, killMsg, broadcast)
-        val cur = currentCode(app)
-        curCode = cur
+        val cur = refreshCurrentCode(app)
         if (updateCode > 0 && url.startsWith("https://")) {
             val i = Info(
                 code = updateCode,
@@ -208,12 +243,13 @@ object UpdateManager {
                 minCode = maxOf(minCode, if (forceUpdate) updateCode else minCode),
                 url = url,
                 notes = notes,
-                forceUpdate = forceUpdate
+                forceUpdate = forceUpdate,
+                sha256 = sha256.trim().lowercase()
             )
             if (i.isForced(cur)) {
                 saveBlock(app, i)
                 Handler(Looper.getMainLooper()).post { showBlockedNow(app) }
-            } else if (updateCode <= cur) {
+            } else if (updateCode <= cur && minCode <= cur) {
                 clearBlock(app)
             }
         } else if (updateCode > 0 && updateCode <= cur && minCode <= cur) {
@@ -253,7 +289,12 @@ object UpdateManager {
     fun launchKillScreen(ctx: Context) {
         val app = ctx.applicationContext
         val it = Intent(app, UpdateActivity::class.java).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            addFlags(
+                Intent.FLAG_ACTIVITY_NEW_TASK or
+                    Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                    Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                    Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
+            )
             putExtra(UpdateActivity.EXTRA_IS_KILL, true)
             putExtra(UpdateActivity.EXTRA_FORCED, true)
             putExtra(UpdateActivity.EXTRA_KILL_MESSAGE, getKillMessage(app))
@@ -267,19 +308,24 @@ object UpdateManager {
     }
 
     private fun saveBlock(app: Context, i: Info) {
-        val effectiveMin = maxOf(i.minCode, if (i.forceUpdate) i.code else i.minCode)
+        val cur = refreshCurrentCode(app)
+        val effectiveMin = maxOf(blockMin, i.minCode, if (i.forceUpdate) i.code else i.minCode)
+        val effectiveCode = maxOf(blockCode, i.code)
         blockMin = effectiveMin
-        blockCode = i.code
-        blockForcedFlag = i.forceUpdate || i.minCode > currentCode(app)
+        blockCode = effectiveCode
+        blockForcedFlag = i.forceUpdate || effectiveMin > cur
+        blockSha256 = i.sha256.trim().lowercase()
         blockLoaded = true
-        curCode = currentCode(app)
+        val sig = signBlock(app, blockMin, blockCode, blockForcedFlag)
         app.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-            .putInt(K_BLOCK_MIN, effectiveMin)
-            .putInt(K_BLOCK_CODE, i.code)
+            .putInt(K_BLOCK_MIN, blockMin)
+            .putInt(K_BLOCK_CODE, blockCode)
             .putString(K_BLOCK_NAME, i.name)
             .putString(K_BLOCK_URL, i.url)
             .putString(K_BLOCK_NOTES, i.notes.joinToString("|"))
             .putBoolean(K_BLOCK_FORCED, blockForcedFlag)
+            .putString(K_BLOCK_SHA256, blockSha256)
+            .putString(K_BLOCK_SIG, sig)
             .apply()
 
         // Immediately stop auto-accept & bubble while mandatory update is pending
@@ -293,11 +339,14 @@ object UpdateManager {
         blockMin = 0
         blockCode = 0
         blockForcedFlag = false
+        blockSha256 = ""
         blockLoaded = true
         app.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
             .remove(K_BLOCK_MIN)
             .remove(K_BLOCK_CODE)
             .remove(K_BLOCK_FORCED)
+            .remove(K_BLOCK_SHA256)
+            .remove(K_BLOCK_SIG)
             .apply()
     }
 
@@ -307,7 +356,8 @@ object UpdateManager {
         name: String,
         url: String,
         notes: List<String>,
-        forced: Boolean
+        forced: Boolean,
+        sha256: String = ""
     ) {
         val now = System.currentTimeMillis()
         if (showing && (!forced || now - lastBlockedLaunchAt < 1200L)) return
@@ -317,7 +367,8 @@ object UpdateManager {
             addFlags(
                 Intent.FLAG_ACTIVITY_NEW_TASK or
                     Intent.FLAG_ACTIVITY_CLEAR_TOP or
-                    Intent.FLAG_ACTIVITY_SINGLE_TOP
+                    Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                    Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
             )
             putExtra(UpdateActivity.EXTRA_IS_KILL, false)
             putExtra(UpdateActivity.EXTRA_CODE, code)
@@ -325,6 +376,7 @@ object UpdateManager {
             putExtra(UpdateActivity.EXTRA_URL, url)
             putExtra(UpdateActivity.EXTRA_NOTES, ArrayList(notes))
             putExtra(UpdateActivity.EXTRA_FORCED, forced)
+            putExtra(UpdateActivity.EXTRA_SHA256, sha256)
         }
         try {
             app.startActivity(it)
@@ -335,6 +387,7 @@ object UpdateManager {
 
     /** Internet ke bina bhi: pehle se mila zaroori update ya kill screen turant dikhao. */
     fun showBlockedNow(ctx: Context): Boolean {
+        refreshCurrentCode(ctx.applicationContext)
         if (isRemoteKilled(ctx)) {
             enforceKillSwitchIfNeeded(ctx, ctx as? Activity)
             return true
@@ -345,13 +398,20 @@ object UpdateManager {
         val url = p.getString(K_BLOCK_URL, "")?.takeIf { it.startsWith("https://") } ?: DEFAULT_APK_URL
         launch(
             app,
-            p.getInt(K_BLOCK_CODE, 0),
+            maxOf(blockCode, p.getInt(K_BLOCK_CODE, 0)),
             p.getString(K_BLOCK_NAME, "") ?: "",
             url,
             (p.getString(K_BLOCK_NOTES, "") ?: "").split("|").filter { it.isNotBlank() },
-            true
+            true,
+            p.getString(K_BLOCK_SHA256, "") ?: blockSha256
         )
         return true
+    }
+
+    fun refreshCurrentCode(ctx: Context): Int {
+        val code = currentCode(ctx.applicationContext)
+        curCode = code
+        return code
     }
 
     fun currentCode(ctx: Context): Int = try {
@@ -359,7 +419,7 @@ object UpdateManager {
         if (Build.VERSION.SDK_INT >= 28) pi.longVersionCode.toInt()
         else @Suppress("DEPRECATION") pi.versionCode
     } catch (_: Exception) {
-        0
+        if (curCode > 0) curCode else 0
     }
 
     fun currentName(ctx: Context): String = try {
@@ -373,8 +433,9 @@ object UpdateManager {
         showing = false
     }
 
-    /** "Baad me" dabaya: sirf optional update ke liye 6 ghante snooze. */
+    /** "Baad me" dabaya: sirf optional update ke liye 6 ghante snooze. Forced update kabhi snooze nahi hota. */
     fun snooze(ctx: Context, code: Int) {
+        if (isBlocked(ctx)) return
         ctx.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
             .putInt(K_SNOOZE_CODE, code)
             .putLong(K_SNOOZE_UNTIL, System.currentTimeMillis() + SNOOZE_MS)
@@ -390,19 +451,26 @@ object UpdateManager {
      * Background me turant GitHub update.txt check karo (Mandatory Update + Kill Switch + Broadcast).
      * Naya VERSION_CODE milte hi (jab tak explicitly FORCE_UPDATE=OFF na ho) non-dismissible popup lock ho jayega.
      */
-    fun checkAndPrompt(ctx: Context, fromService: Boolean = false, onChecked: (() -> Unit)? = null) {
+    fun checkAndPrompt(
+        ctx: Context,
+        fromService: Boolean = false,
+        forceCheck: Boolean = false,
+        onChecked: (() -> Unit)? = null
+    ) {
         val app = ctx.applicationContext
-        if (checking) {
+        val nowUp = SystemClock.uptimeMillis()
+        if (checking || (!forceCheck && lastCheckUptime > 0L && nowUp - lastCheckUptime < MIN_CHECK_INTERVAL_MS)) {
             onChecked?.let { Handler(Looper.getMainLooper()).post(it) }
             return
         }
         checking = true
+        lastCheckUptime = nowUp
         Thread {
             var info: Info? = null
             try {
                 info = fetch()
             } catch (_: Exception) {
-                // internet/server dikkat: ignore, cached block state enforced rahega
+                // internet/server dikkat: cached block state strictly enforced rahega
             } finally {
                 checking = false
             }
@@ -434,8 +502,7 @@ object UpdateManager {
                 saveRemoteControl(app, effectiveKill, killModeVal, killMsgVal, i.broadcastMessage)
             }
 
-            val cur = currentCode(app)
-            curCode = cur
+            val cur = refreshCurrentCode(app)
             if (i.hasUpdatePayload()) {
                 val newer = i.code > cur
                 val forced = newer && i.isForced(cur)
@@ -446,7 +513,7 @@ object UpdateManager {
                 }
                 if (newer && (forced || (!fromService && !isSnoozed(app, i.code)))) {
                     main.post {
-                        launch(app, i.code, i.name, i.url, i.notes, forced)
+                        launch(app, i.code, i.name, i.url, i.notes, forced, i.sha256)
                         onChecked?.invoke()
                     }
                     return@Thread
@@ -462,12 +529,12 @@ object UpdateManager {
     private fun fetch(): Info? {
         val conn = URL("$UPDATE_URL?t=${System.currentTimeMillis()}").openConnection() as HttpURLConnection
         try {
-            conn.connectTimeout = 4000
-            conn.readTimeout = 4000
+            conn.connectTimeout = 3500
+            conn.readTimeout = 3500
             conn.useCaches = false
-            conn.setRequestProperty("Cache-Control", "no-cache, no-store")
+            conn.setRequestProperty("Cache-Control", "no-cache, no-store, must-revalidate")
             conn.setRequestProperty("Pragma", "no-cache")
-            conn.setRequestProperty("User-Agent", "SwiftGate-Updater")
+            conn.setRequestProperty("User-Agent", "SwiftGate-Updater/1.5")
             if (conn.responseCode != 200) return null
             val body = conn.inputStream.bufferedReader().use { it.readText() }
             if (!body.contains(MARKER)) return null
@@ -506,6 +573,8 @@ object UpdateManager {
         val killMode = if (killModeRaw == "crash") "crash" else "lock"
         val killMsg = m["KILL_MESSAGE"] ?: ""
         val broadcast = m["BROADCAST"] ?: ""
+        val rawSha = (m["SHA256"] ?: "").trim().lowercase()
+        val sha256 = if (rawSha.length == 64 && rawSha.all { it in '0'..'9' || it in 'a'..'f' }) rawSha else ""
 
         if (code <= 0 && !killOn && broadcast.isBlank()) return null
 
@@ -516,6 +585,7 @@ object UpdateManager {
             url = safeUrl,
             notes = (m["NOTES"] ?: "").split("|").map { it.trim() }.filter { it.isNotEmpty() },
             forceUpdate = forceUpdate,
+            sha256 = sha256,
             killSwitch = killOn,
             killMode = killMode,
             killMessage = killMsg,

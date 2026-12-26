@@ -36,27 +36,28 @@ class OrderWatcherService : AccessibilityService() {
         private const val FAST_RETRY_MS = 1L
         private const val FAST_RETRY_WINDOW_MS = 900L
         private const val RISE_WATCH_MS = 1L
-        private const val ACTIVE_WATCH_IDLE_MS = 16L
-        private const val ACTIVE_WATCH_TURBO_MS = 8L
+        private const val ACTIVE_WATCH_IDLE_MS = 5L
+        private const val ACTIVE_WATCH_TURBO_MS = 2L
         private const val CLICK_COOLDOWN_MS = 0L
         private const val SAME_ORDER_RETRY_COOLDOWN_MS = 0L
-        private const val OCR_INTERVAL_MS = 30L
+        private const val OCR_INTERVAL_MS = 12L
         private const val OCR_TURBO_INTERVAL_MS = 0L
-        private const val OCR_RATE_LIMIT_IDLE_MS = 120L
-        private const val OCR_RATE_LIMIT_TURBO_MS = 35L
+        private const val OCR_RATE_LIMIT_IDLE_MS = 60L
+        private const val OCR_RATE_LIMIT_TURBO_MS = 20L
         // Ek order (popup) par fast retry limit
-        private const val MAX_TRIES_PER_POPUP = 12
-        // Swipe duration (ms): 0ms wait + exact 12ms instant full swipe (10-15ms target)
-        private const val SWIPE_MS = 12L
+        private const val MAX_TRIES_PER_POPUP = 16
+        // Ultra-fast 5ms instant full swipe (0ms wait + 5ms stroke)
+        private const val SWIPE_MS = 5L
 
         private val COUNTDOWN_STRIP_RE = Regex("accept\\s*in\\s*\\d+\\s*s?", RegexOption.IGNORE_CASE)
         private val ACCEPT_TAIL_RE = Regex("\\|\\s*(?:accept|confirm|take\\s+order).*$", RegexOption.IGNORE_CASE)
+        private val SKIP_TAIL_RE = Regex("\\|\\s*skip(?:\\s*x)?\\b", RegexOption.IGNORE_CASE)
         private val OCR_COUNTDOWN_RE = Regex("\\bin\\s*\\d{1,2}\\s*s\\b", RegexOption.IGNORE_CASE)
 
         private const val VERIFY_INTERVAL_MS = 1L
-        private const val VERIFY_MAX_ATTEMPTS = 14
+        private const val VERIFY_MAX_ATTEMPTS = 16
 
-        private const val UPDATE_POLL_INTERVAL_MS = 15_000L
+        private const val UPDATE_POLL_INTERVAL_MS = 10_000L
         private const val HEARTBEAT_INTERVAL_MS = 60_000L
 
         private val ACCEPT_WORDS = listOf(
@@ -214,9 +215,12 @@ class OrderWatcherService : AccessibilityService() {
         SwipeZone.service = this
         SwipeZone.ensureAutoCalibrated(applicationContext)
         refreshCachedCapabilities(force = true)
+        UpdateManager.refreshCurrentCode(applicationContext)
+        UpdateManager.isBlocked(applicationContext)
         Thread {
             try {
                 AreaPrefs.prewarm(applicationContext)
+                SwipeZone.get(applicationContext)
                 PermissionManager.isEverythingReady(applicationContext)
                 ScreenOcrScanner.warmUp()
             } catch (_: Exception) {
@@ -232,10 +236,10 @@ class OrderWatcherService : AccessibilityService() {
                 else -> "OFF"
             }
         )
-        // Continuous active-app watchdog: event drop hone par bhi kabhi sochta nahi rahega
+        // Continuous ultra-fast active-app watchdog (5ms idle / 2ms turbo)
         handler.postDelayed(activeWatchRunnable, ACTIVE_WATCH_IDLE_MS)
         // OCR loop: screen ke PIXELS se text padhta hai (photo/screenshot/camera me dikhi screen bhi)
-        handler.postDelayed(ocrRunnable, 120L)
+        handler.postDelayed(ocrRunnable, 15L)
 
         // Sabhi settings ready hon to Floating Bubble khud-ba-khud ON kar do
         try {
@@ -324,7 +328,7 @@ class OrderWatcherService : AccessibilityService() {
                 ) {
                     val nowUp = SystemClock.uptimeMillis()
                     turboOcrUntil = maxOf(turboOcrUntil, nowUp + 1200L)
-                    if (!ocrBusy && nowUp - lastEventOcrKickAt >= 5L) {
+                    if (!ocrBusy && nowUp - lastEventOcrKickAt >= 2L) {
                         lastEventOcrKickAt = nowUp
                         scheduleNextOcr(0L)
                     }
@@ -338,7 +342,7 @@ class OrderWatcherService : AccessibilityService() {
     private fun computeCardSignature(pkg: String?, screenText: String): String {
         val noCountdown = COUNTDOWN_STRIP_RE.replace(screenText, "accept in")
         val noAcceptTail = ACCEPT_TAIL_RE.replace(noCountdown, "")
-        val cardCore = noAcceptTail.replace(Regex("\\|\\s*skip(?:\\s*x)?\\b", RegexOption.IGNORE_CASE), "").trim()
+        val cardCore = SKIP_TAIL_RE.replace(noAcceptTail, "").trim()
         val keyBase = if (cardCore.length >= 8) cardCore else noCountdown
         return "${pkg.orEmpty()}:${keyBase.hashCode()}"
     }
@@ -1358,14 +1362,13 @@ class OrderWatcherService : AccessibilityService() {
         }
         val y = (baseY + yOffset).coerceIn(1f, maxY)
         val tag = "$src ${'A' + style}"
-        val overshoot = (endX + 36f).coerceAtMost(maxX)
-        val info = "$tag start=${startX.toInt()},${y.toInt()} end=${overshoot.toInt()} | $info0"
+        val overshoot = (endX + 42f).coerceAtMost(maxX)
         val t0 = SystemClock.uptimeMillis()
         val expectedMs = when (style) {
-            0 -> SWIPE_MS // 12ms
-            1 -> 10L
-            2 -> 15L
-            else -> 20L
+            0 -> SWIPE_MS // 5ms instant swipe
+            1 -> 5L
+            2 -> 7L
+            else -> 12L
         }
         lastSwipeDurationMs = expectedMs
         slideInFlightUntil = t0 + expectedMs
@@ -1373,35 +1376,31 @@ class OrderWatcherService : AccessibilityService() {
         fun fin(ok: Boolean, what: String) {
             slideInFlightUntil = 0L
             lastSwipeResult = "$tag ${if (ok) "DONE" else what}"
-            reportDebug("SWIPE $lastSwipeResult ${SystemClock.uptimeMillis() - t0}ms\n$info")
-            if (ok) {
-                handler.post {
+            val elapsed = SystemClock.uptimeMillis() - t0
+            handler.post {
+                reportDebug("SWIPE $lastSwipeResult ${elapsed}ms\n$tag start=${startX.toInt()},${y.toInt()} end=${overshoot.toInt()} | $info0")
+                if (ok) {
                     AreaPrefs.incrementOrdersAcceptedCount(applicationContext)
                     SoundPlayer.playOrderSound(applicationContext)
                 }
             }
         }
 
-        fun single(durationMs: Long, toX: Float): Boolean {
-            val endPos = toX.coerceAtMost(maxX)
-            val path = Path().apply {
-                moveTo(startX, y)
-                lineTo(endPos, y)
-            }
-            return dispatchGesture(
-                GestureDescription.Builder()
-                    .addStroke(GestureDescription.StrokeDescription(path, 0L, durationMs))
-                    .build(),
-                object : GestureResultCallback() {
-                    override fun onCompleted(g: GestureDescription?) { fin(true, "") }
-                    override fun onCancelled(g: GestureDescription?) { fin(false, "CANCELLED") }
-                },
-                null
-            )
+        val path = Path().apply {
+            moveTo(startX, y)
+            lineTo(overshoot, y)
+        }
+        val gesture = GestureDescription.Builder()
+            .addStroke(GestureDescription.StrokeDescription(path, 0L, expectedMs))
+            .build()
+        val callback = object : GestureResultCallback() {
+            override fun onCompleted(g: GestureDescription?) { fin(true, "") }
+            override fun onCancelled(g: GestureDescription?) { fin(false, "CANCELLED") }
         }
 
+        // Dispatch gesture FIRST with zero string/UI work before Binder IPC
         val dispatched = try {
-            single(expectedMs, overshoot)
+            dispatchGesture(gesture, callback, null)
         } catch (e: Exception) {
             reportDebug("SWIPE exception: ${e.message}")
             false
@@ -1412,7 +1411,9 @@ class OrderWatcherService : AccessibilityService() {
         } else {
             slideInFlightUntil = 0L
             lastSwipeResult = "$tag REJECTED"
-            reportDebug("SWIPE $tag REJECTED\n$info")
+            handler.post {
+                reportDebug("SWIPE $tag REJECTED\n$tag start=${startX.toInt()},${y.toInt()} end=${overshoot.toInt()} | $info0")
+            }
         }
         return dispatched
     }
@@ -1633,7 +1634,7 @@ class OrderWatcherService : AccessibilityService() {
         val nm = getSystemService(NotificationManager::class.java) ?: return
         val notification = NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_service_on)
-            .setContentTitle("SwiftGate DEBUG")
+            .setContentTitle("SwiftGate")
             .setContentText(message.take(60))
             .setStyle(NotificationCompat.BigTextStyle().bigText(message.take(500)))
             .setOngoing(true)

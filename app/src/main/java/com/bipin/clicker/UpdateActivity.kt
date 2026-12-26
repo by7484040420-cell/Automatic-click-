@@ -11,6 +11,7 @@ import android.os.Looper
 import android.provider.Settings
 import android.view.Gravity
 import android.view.View
+import android.view.WindowManager
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.ProgressBar
@@ -21,15 +22,18 @@ import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.FileProvider
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
+import java.security.MessageDigest
 
 /**
- * Naya update aane par ya Owner dwara App Kill / Lock kiye jaane par ye screen dikhti hai.
- * Mandatory (forced) update me back button / dismiss completely blocked rehta hai —
- * jab tak user update install nahi karta, ye screen nahi hategi.
- * Direct APK link par 1-tap in-app download + automatic installer launch milta hai.
+ * Hardened Mandatory Update & Kill Switch Screen:
+ * - Forced update me Back button / predictive back gesture / dismiss completely blocked.
+ * - Direct APK download me 3 automatic retry attempts, redirect handling, ZIP magic bytes check,
+ *   aur optional SHA-256 checksum verification hoti hai.
+ * - Download complete hote hi ya Install unknown apps allow hote hi installer auto-khulta hai.
  */
 class UpdateActivity : AppCompatActivity() {
 
@@ -39,13 +43,17 @@ class UpdateActivity : AppCompatActivity() {
         const val EXTRA_URL = "url"
         const val EXTRA_NOTES = "notes"
         const val EXTRA_FORCED = "forced"
+        const val EXTRA_SHA256 = "sha256"
         const val EXTRA_IS_KILL = "is_kill"
         const val EXTRA_KILL_MESSAGE = "kill_message"
+        private const val MAX_DOWNLOAD_RETRIES = 3
+        private const val MIN_APK_BYTES = 100_000L
     }
 
     private var forced = false
     private var isKillScreen = false
     private var targetCode = 0
+    private var expectedSha256 = ""
     private var downloading = false
     private var lastDownloadedApk: File? = null
     private var progressBar: ProgressBar? = null
@@ -56,6 +64,7 @@ class UpdateActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         LicenseManager.markOwnUiOpening(2500L)
         super.onCreate(savedInstanceState)
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 
         // Block Android 13+ predictive back gesture on mandatory update / kill screen
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
@@ -89,6 +98,9 @@ class UpdateActivity : AppCompatActivity() {
             ?: UpdateManager.DEFAULT_APK_URL
         val notes = intent.getStringArrayListExtra(EXTRA_NOTES) ?: arrayListOf()
         forced = intent.getBooleanExtra(EXTRA_FORCED, true) || UpdateManager.isBlocked(this)
+        expectedSha256 = (intent.getStringExtra(EXTRA_SHA256) ?: UpdateManager.getRequiredSha256(this))
+            .trim()
+            .lowercase()
 
         val d = resources.displayMetrics.density
         val pad = (20 * d).toInt()
@@ -118,7 +130,7 @@ class UpdateActivity : AppCompatActivity() {
 
         if (forced) {
             root.addView(TextView(this).apply {
-                text = "Ye update karna zaroori hai. Bina update ke ye popup nahi hatega aur app nahi chalega."
+                text = "Ye mandatory update hai. Bina update install kiye app, bubble aur auto-accept sab LOCK rahenge."
                 textSize = 14f
                 setTextColor(Color.parseColor("#FFB74D"))
                 setTypeface(typeface, Typeface.BOLD)
@@ -206,9 +218,10 @@ class UpdateActivity : AppCompatActivity() {
                 LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply { bottomMargin = (8 * d).toInt() }
             setOnClickListener {
-                Toast.makeText(this@UpdateActivity, "GitHub se check ho raha hai...", Toast.LENGTH_SHORT).show()
-                UpdateManager.checkAndPrompt(this@UpdateActivity) {
+                Toast.makeText(this@UpdateActivity, "GitHub se fresh check ho raha hai...", Toast.LENGTH_SHORT).show()
+                UpdateManager.checkAndPrompt(this@UpdateActivity, forceCheck = true) {
                     if (!isFinishing && !isDestroyed && !UpdateManager.isBlocked(this@UpdateActivity)) {
+                        cleanupCachedApk()
                         goHome()
                     }
                 }
@@ -231,10 +244,12 @@ class UpdateActivity : AppCompatActivity() {
     override fun onResume() {
         LicenseManager.markOwnUiOpening(2000L)
         super.onResume()
-        // If user just updated the APK or owner lifted the forced update, leave screen automatically
+        val cur = UpdateManager.refreshCurrentCode(this)
+        // If user just updated the APK or owner lifted the forced update, clean up & leave screen automatically
         if (!isKillScreen && !UpdateManager.isBlocked(this) &&
-            targetCode > 0 && UpdateManager.currentCode(this) >= targetCode
+            (targetCode <= 0 || cur >= targetCode)
         ) {
+            cleanupCachedApk()
             goHome()
             return
         }
@@ -245,12 +260,52 @@ class UpdateActivity : AppCompatActivity() {
         }
     }
 
+    private fun cleanupCachedApk() {
+        try {
+            val outDir = File(cacheDir, "updates")
+            if (outDir.exists()) {
+                outDir.listFiles()?.forEach { runCatching { it.delete() } }
+            }
+        } catch (_: Exception) {
+        }
+    }
+
     private fun canInstallUnknownApps(): Boolean {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             packageManager.canRequestPackageInstalls()
         } else {
             true
         }
+    }
+
+    private fun isValidApkFile(file: File): Boolean {
+        if (!file.exists() || file.length() < MIN_APK_BYTES) return false
+        return try {
+            FileInputStream(file).use { fis ->
+                val magic = ByteArray(4)
+                val read = fis.read(magic)
+                // Valid APK/ZIP starts with PK\x03\x04
+                read == 4 &&
+                    magic[0] == 0x50.toByte() &&
+                    magic[1] == 0x4B.toByte() &&
+                    magic[2] == 0x03.toByte() &&
+                    magic[3] == 0x04.toByte()
+            }
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun computeFileSha256(file: File): String {
+        val md = MessageDigest.getInstance("SHA-256")
+        val buf = ByteArray(16 * 1024)
+        FileInputStream(file).use { fis ->
+            var read: Int
+            while (fis.read(buf).also { read = it } != -1) {
+                md.update(buf, 0, read)
+            }
+        }
+        return md.digest().joinToString("") { "%02x".format(it) }
     }
 
     private fun startDirectDownloadOrOpen(url: String) {
@@ -273,70 +328,99 @@ class UpdateActivity : AppCompatActivity() {
         Thread {
             var apkFile: File? = null
             var errorMsg: String? = null
-            var conn: HttpURLConnection? = null
-            try {
-                val outDir = File(cacheDir, "updates").apply { mkdirs() }
-                val dest = File(outDir, "SwiftGate-update.apk")
-                if (dest.exists()) dest.delete()
+            val outDir = File(cacheDir, "updates").apply { mkdirs() }
+            val dest = File(outDir, "SwiftGate-update.apk")
 
-                var currentUrl = url
-                var redirects = 0
-                while (redirects < 6) {
-                    val c = URL(currentUrl).openConnection() as HttpURLConnection
-                    c.instanceFollowRedirects = false
-                    c.connectTimeout = 8000
-                    c.readTimeout = 20000
-                    c.setRequestProperty("User-Agent", "SwiftGate-Updater")
-                    val code = c.responseCode
-                    if (code in 300..399) {
-                        val loc = c.getHeaderField("Location")
-                        c.disconnect()
-                        if (loc.isNullOrBlank()) {
-                            throw IllegalStateException("Redirect location empty")
+            for (attempt in 1..MAX_DOWNLOAD_RETRIES) {
+                var conn: HttpURLConnection? = null
+                try {
+                    if (attempt > 1) {
+                        mainHandler.post {
+                            progressLabel?.text = "Retry $attempt/$MAX_DOWNLOAD_RETRIES..."
+                            progressBar?.progress = 0
                         }
-                        currentUrl = loc
-                        redirects++
-                        continue
+                        Thread.sleep(700L * attempt)
                     }
-                    conn = c
-                    break
-                }
+                    if (dest.exists()) dest.delete()
 
-                val activeConn = conn ?: throw IllegalStateException("Too many redirects")
-                if (activeConn.responseCode !in 200..299) {
-                    throw IllegalStateException("HTTP ${activeConn.responseCode}")
-                }
-                val total = activeConn.contentLengthLong
-                var downloaded = 0L
-                val buf = ByteArray(16 * 1024)
-                activeConn.inputStream.use { input ->
-                    FileOutputStream(dest).use { output ->
-                        var read: Int
-                        var lastUiPct = -1
-                        while (input.read(buf).also { read = it } != -1) {
-                            output.write(buf, 0, read)
-                            downloaded += read
-                            if (total > 0L) {
-                                val pct = ((downloaded * 100L) / total).toInt().coerceIn(0, 100)
-                                if (pct != lastUiPct) {
-                                    lastUiPct = pct
-                                    mainHandler.post {
-                                        progressBar?.progress = pct
-                                        progressLabel?.text = "Download: $pct% (${downloaded / 1024} KB)"
+                    var currentUrl = if (url.contains('?')) "$url&t=${System.currentTimeMillis()}" else "$url?t=${System.currentTimeMillis()}"
+                    var redirects = 0
+                    while (redirects < 8) {
+                        val c = URL(currentUrl).openConnection() as HttpURLConnection
+                        c.instanceFollowRedirects = false
+                        c.connectTimeout = 9000
+                        c.readTimeout = 25000
+                        c.useCaches = false
+                        c.setRequestProperty("Cache-Control", "no-cache, no-store")
+                        c.setRequestProperty("User-Agent", "SwiftGate-Updater/1.5")
+                        val code = c.responseCode
+                        if (code in 300..399) {
+                            val loc = c.getHeaderField("Location")
+                            c.disconnect()
+                            if (loc.isNullOrBlank()) {
+                                throw IllegalStateException("Redirect location empty")
+                            }
+                            currentUrl = loc
+                            redirects++
+                            continue
+                        }
+                        conn = c
+                        break
+                    }
+
+                    val activeConn = conn ?: throw IllegalStateException("Too many redirects")
+                    if (activeConn.responseCode !in 200..299) {
+                        throw IllegalStateException("HTTP ${activeConn.responseCode}")
+                    }
+                    val total = activeConn.contentLengthLong
+                    var downloaded = 0L
+                    val buf = ByteArray(32 * 1024)
+                    val startedAt = System.currentTimeMillis()
+                    activeConn.inputStream.use { input ->
+                        FileOutputStream(dest).use { output ->
+                            var read: Int
+                            var lastUiPct = -1
+                            var lastUiTime = 0L
+                            while (input.read(buf).also { read = it } != -1) {
+                                output.write(buf, 0, read)
+                                downloaded += read
+                                val now = System.currentTimeMillis()
+                                if (total > 0L) {
+                                    val pct = ((downloaded * 100L) / total).toInt().coerceIn(0, 100)
+                                    if (pct != lastUiPct && (now - lastUiTime >= 80L || pct == 100)) {
+                                        lastUiPct = pct
+                                        lastUiTime = now
+                                        val elapsedSec = ((now - startedAt).coerceAtLeast(1L)) / 1000.0
+                                        val mbDone = downloaded / (1024.0 * 1024.0)
+                                        val speedKb = (downloaded / 1024.0) / elapsedSec
+                                        val label = String.format("Download: %d%% (%.1f MB · %.0f KB/s)", pct, mbDone, speedKb)
+                                        mainHandler.post {
+                                            progressBar?.progress = pct
+                                            progressLabel?.text = label
+                                        }
                                     }
                                 }
                             }
                         }
                     }
+                    if (!isValidApkFile(dest)) {
+                        throw IllegalStateException("Downloaded file valid APK nahi hai")
+                    }
+                    if (expectedSha256.length == 64) {
+                        val actualSha = computeFileSha256(dest).lowercase()
+                        if (actualSha != expectedSha256) {
+                            dest.delete()
+                            throw IllegalStateException("APK SHA-256 verification fail (tampered/corrupt)")
+                        }
+                    }
+                    apkFile = dest
+                    errorMsg = null
+                    break
+                } catch (e: Exception) {
+                    errorMsg = e.message ?: "Download failed"
+                } finally {
+                    try { conn?.disconnect() } catch (_: Exception) {}
                 }
-                if (dest.length() < 100_000L) {
-                    throw IllegalStateException("Downloaded file chhoti hai (invalid APK)")
-                }
-                apkFile = dest
-            } catch (e: Exception) {
-                errorMsg = e.message ?: "Download failed"
-            } finally {
-                try { conn?.disconnect() } catch (_: Exception) {}
             }
 
             mainHandler.post {
@@ -346,7 +430,11 @@ class UpdateActivity : AppCompatActivity() {
                 if (apkFile != null) {
                     lastDownloadedApk = apkFile
                     progressBar?.progress = 100
-                    progressLabel?.text = "Download complete! Installer khul raha hai..."
+                    progressLabel?.text = if (expectedSha256.length == 64) {
+                        "Verified (SHA-256 OK)! Installer khul raha hai..."
+                    } else {
+                        "Download complete! Installer khul raha hai..."
+                    }
                     launchInstaller(apkFile)
                 } else {
                     progressLabel?.text = "Direct download fail ($errorMsg) — browser khul raha hai"
@@ -472,7 +560,7 @@ class UpdateActivity : AppCompatActivity() {
                     accessibilityOn = PermissionManager.isAccessibilityServiceEnabled(app),
                     ordersAccepted = AreaPrefs.getOrdersAcceptedCount(app)
                 ) {
-                    UpdateManager.checkAndPrompt(app)
+                    UpdateManager.checkAndPrompt(app, forceCheck = true)
                     if (UpdateManager.isRemoteKilled(app)) {
                         if (UpdateManager.getKillMode(app) == "crash") {
                             UpdateManager.enforceKillSwitchIfNeeded(app, this@UpdateActivity)

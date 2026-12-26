@@ -11,20 +11,33 @@ android {
         applicationId "com.bipin.clicker"
         minSdk 24
         targetSdk 34
-        versionCode 4
-        versionName "1.4"
+        versionCode 5
+        versionName "1.5"
     }
 
-    // Fixed keystore (app/debug.keystore) taaki har build ka signature same rahe,
-    // lekin Release build (debuggable=false) bane taaki Play Protect warning kam aaye.
+    // Release signing: agar app/release.keystore ya env secrets maujood hon to wahi use hoga,
+    // warna fixed app/debug.keystore use hoga taaki purane users ko seamlessly update mile
+    // aur Integrity signature match rahe. Release build hamesha debuggable=false aur zip-aligned banega.
+    def releaseStorePath = System.getenv("RELEASE_STORE_FILE") ?: "release.keystore"
+    def releaseStoreFile = file(releaseStorePath)
+    def hasCustomReleaseKey = releaseStoreFile.exists() &&
+        System.getenv("RELEASE_STORE_PASSWORD") &&
+        System.getenv("RELEASE_KEY_ALIAS") &&
+        System.getenv("RELEASE_KEY_PASSWORD")
+
     signingConfigs {
-        if (file('debug.keystore').exists()) {
-            debug {
-                storeFile file('debug.keystore')
-                storePassword 'android'
-                keyAlias 'androiddebugkey'
-                keyPassword 'android'
+        if (hasCustomReleaseKey) {
+            release {
+                storeFile releaseStoreFile
+                storePassword System.getenv("RELEASE_STORE_PASSWORD")
+                keyAlias System.getenv("RELEASE_KEY_ALIAS")
+                keyPassword System.getenv("RELEASE_KEY_PASSWORD")
+                enableV1Signing true
+                enableV2Signing true
+                enableV3Signing true
+                enableV4Signing true
             }
+        } else if (file('debug.keystore').exists()) {
             release {
                 storeFile file('debug.keystore')
                 storePassword 'android'
@@ -33,6 +46,15 @@ android {
                 enableV1Signing true
                 enableV2Signing true
                 enableV3Signing true
+                enableV4Signing true
+            }
+        }
+        if (file('debug.keystore').exists()) {
+            debug {
+                storeFile file('debug.keystore')
+                storePassword 'android'
+                keyAlias 'androiddebugkey'
+                keyPassword 'android'
             }
         }
     }
@@ -40,13 +62,15 @@ android {
     buildTypes {
         release {
             debuggable false
+            jniDebuggable false
+            pseudoLocalesEnabled false
             minifyEnabled false
-            if (file('debug.keystore').exists()) {
+            if (signingConfigs.findByName('release') != null) {
                 signingConfig signingConfigs.release
             }
         }
         debug {
-            if (file('debug.keystore').exists()) {
+            if (signingConfigs.findByName('debug') != null) {
                 signingConfig signingConfigs.debug
             }
         }

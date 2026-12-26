@@ -6,8 +6,8 @@ const UPDATE_URL =
 export const DEFAULT_APK_URL =
   'https://github.com/by7484040420-cell/Automatic-click-/releases/latest/download/SwiftGate.apk';
 const MARKER = '#BIPIN-UPDATE';
-const CURRENT_VERSION_CODE = 4;
-export const CURRENT_VERSION_NAME = '1.4';
+const CURRENT_VERSION_CODE = 5;
+export const CURRENT_VERSION_NAME = '1.5';
 
 const K_SNOOZE_CODE = 'swiftgate_update_snooze_code';
 const K_SNOOZE_UNTIL = 'swiftgate_update_snooze_until';

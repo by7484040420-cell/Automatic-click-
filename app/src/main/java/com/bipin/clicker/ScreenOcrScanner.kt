@@ -36,6 +36,9 @@ object ScreenOcrScanner {
     private val executor = Executors.newSingleThreadExecutor()
     private val scalePaint = Paint(Paint.FILTER_BITMAP_FLAG)
     private var reusableOcrBmp: Bitmap? = null
+    private var reusableCanvas: Canvas? = null
+    private val srcRect = Rect()
+    private val dstRect = Rect()
 
     private fun obtainScaledBitmap(w: Int, h: Int): Bitmap {
         val prev = reusableOcrBmp
@@ -43,7 +46,10 @@ object ScreenOcrScanner {
             return prev
         }
         try { prev?.recycle() } catch (_: Exception) {}
-        return Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).also { reusableOcrBmp = it }
+        return Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).also {
+            reusableOcrBmp = it
+            reusableCanvas = Canvas(it)
+        }
     }
 
     fun warmUp() {
@@ -126,21 +132,21 @@ object ScreenOcrScanner {
                             return
                         }
 
-                        // Crop status/nav bars + scale down to ~520px wide for faster ML Kit OCR
-                        val cropTop = (bmp.height * 0.05f).toInt().coerceAtLeast(0)
-                        val cropBottom = (bmp.height * 0.94f).toInt().coerceIn(cropTop + 100, bmp.height)
+                        // Crop status/nav bars tightly + scale down to ~440px wide for ultra-fast ML Kit OCR
+                        val cropTop = (bmp.height * 0.08f).toInt().coerceAtLeast(0)
+                        val cropBottom = (bmp.height * 0.92f).toInt().coerceIn(cropTop + 100, bmp.height)
                         val cropH = cropBottom - cropTop
-                        val scale = if (bmp.width > 540) 520f / bmp.width.toFloat() else 1f
+                        val scale = if (bmp.width > 460) 440f / bmp.width.toFloat() else 1f
                         val scaledW = (bmp.width * scale).toInt().coerceAtLeast(1)
                         val scaledH = (cropH * scale).toInt().coerceAtLeast(1)
 
                         val ocrBmp = if (scale < 0.99f || cropTop > 0 || cropBottom < bmp.height) {
                             try {
                                 val out = obtainScaledBitmap(scaledW, scaledH)
-                                val canvas = Canvas(out)
-                                val src = Rect(0, cropTop, bmp.width, cropBottom)
-                                val dst = Rect(0, 0, scaledW, scaledH)
-                                canvas.drawBitmap(bmp, src, dst, scalePaint)
+                                val canvas = reusableCanvas ?: Canvas(out).also { reusableCanvas = it }
+                                srcRect.set(0, cropTop, bmp.width, cropBottom)
+                                dstRect.set(0, 0, scaledW, scaledH)
+                                canvas.drawBitmap(bmp, srcRect, dstRect, scalePaint)
                                 out
                             } catch (_: Exception) {
                                 bmp

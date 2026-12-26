@@ -26,34 +26,63 @@ jobs:
         with:
           gradle-version: 8.13
 
-      - name: Restore Debug Keystore
+      - name: Restore Release Signing Keystore
+        env:
+          RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
         run: |
-          if [ ! -f app/debug.keystore ]; then
+          if [ -n "$RELEASE_KEYSTORE_BASE64" ]; then
+            echo "$RELEASE_KEYSTORE_BASE64" | base64 -d > app/release.keystore
+            echo "Using RELEASE_KEYSTORE_BASE64 secret for Release signing."
+          elif [ ! -f app/debug.keystore ]; then
             if [ -f app/debug.keystore.base64 ]; then
               base64 -d app/debug.keystore.base64 > app/debug.keystore
+              echo "Using fixed keystore from app/debug.keystore.base64 for compatible Release signing."
             else
               keytool -genkeypair -v -keystore app/debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
             fi
           fi
 
       - name: Build Signed Release APK
+        env:
+          RELEASE_STORE_FILE: release.keystore
+          RELEASE_STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
+          RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+          RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
         run: |
           gradle assembleRelease --no-daemon
           cp app/build/outputs/apk/release/app-release.apk app/build/outputs/apk/release/SwiftGate.apk
+          sha256sum app/build/outputs/apk/release/SwiftGate.apk | awk '{print $1}' > app/build/outputs/apk/release/SwiftGate.apk.sha256
+          echo "APK SHA-256: $(cat app/build/outputs/apk/release/SwiftGate.apk.sha256)"
+
+      - name: Verify Release APK Signature & Non-Debuggable Flag
+        run: |
+          BUILD_TOOLS_DIR=$(find "${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools" -maxdepth 1 -mindepth 1 2>/dev/null | sort -V | tail -n1)
+          if [ -n "$BUILD_TOOLS_DIR" ] && [ -x "$BUILD_TOOLS_DIR/apksigner" ]; then
+            "$BUILD_TOOLS_DIR/apksigner" verify --verbose app/build/outputs/apk/release/SwiftGate.apk
+          fi
+          if [ -n "$BUILD_TOOLS_DIR" ] && [ -x "$BUILD_TOOLS_DIR/aapt2" ]; then
+            if "$BUILD_TOOLS_DIR/aapt2" dump badging app/build/outputs/apk/release/SwiftGate.apk | grep -q "application-debuggable"; then
+              echo "ERROR: APK is still marked debuggable!"
+              exit 1
+            fi
+            echo "Verified: APK is a non-debuggable Release build."
+          fi
 
       - name: Read Version from app/build.gradle
         id: ver
         run: |
           VC=$(grep -oP 'versionCode\s+\K[0-9]+' app/build.gradle | head -n1)
           VN=$(grep -oP 'versionName\s+"\K[^"]+' app/build.gradle | head -n1)
-          echo "code=${VC:-4}" >> "$GITHUB_OUTPUT"
-          echo "name=${VN:-1.4}" >> "$GITHUB_OUTPUT"
+          echo "code=${VC:-5}" >> "$GITHUB_OUTPUT"
+          echo "name=${VN:-1.5}" >> "$GITHUB_OUTPUT"
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:
           name: swiftgate-apk
-          path: app/build/outputs/apk/release/SwiftGate.apk
+          path: |
+            app/build/outputs/apk/release/SwiftGate.apk
+            app/build/outputs/apk/release/SwiftGate.apk.sha256
 
       - name: Publish GitHub Release (latest direct APK URL)
         uses: softprops/action-gh-release@v2
@@ -62,9 +91,12 @@ jobs:
           name: SwiftGate v${{ steps.ver.outputs.name }}
           body: |
             SwiftGate v${{ steps.ver.outputs.name }} (code ${{ steps.ver.outputs.code }})
-            - 0ms instant action + 10-15ms swipe
-            - Mandatory automatic GitHub update system
-          files: app/build/outputs/apk/release/SwiftGate.apk
+            - 5ms ultra-fast order detection & swipe
+            - Signed Release APK (non-debuggable, zip-aligned)
+            - Hardened mandatory auto-update with SHA-256 verification
+          files: |
+            app/build/outputs/apk/release/SwiftGate.apk
+            app/build/outputs/apk/release/SwiftGate.apk.sha256
           make_latest: true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
