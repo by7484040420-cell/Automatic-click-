@@ -32,6 +32,9 @@ object AreaPrefs {
     private const val KEY_ORDERS_ACCEPTED_COUNT = "orders_accepted_count"
 
     // v13 SPEED: selections + pause state memory me cache hain (0ms lookup)
+    @Volatile var settingsVersion: Long = 1L
+        private set
+    private fun bumpSettingsVersion() { settingsVersion++ }
     @Volatile private var isPausedCache: Boolean? = null
     @Volatile private var pickupCache: Map<String, Set<String>>? = null
     @Volatile private var dropCache: Map<String, Set<String>>? = null
@@ -86,6 +89,7 @@ object AreaPrefs {
     fun setPickupSelections(context: Context, selections: Map<String, Set<String>>) {
         writeSelections(context, KEY_PICKUP_JSON, selections)
         pickupCache = copySelections(selections)
+        bumpSettingsVersion()
     }
 
     fun getDropSelections(context: Context): Map<String, Set<String>> =
@@ -94,6 +98,7 @@ object AreaPrefs {
     fun setDropSelections(context: Context, selections: Map<String, Set<String>>) {
         writeSelections(context, KEY_DROP_JSON, selections)
         dropCache = copySelections(selections)
+        bumpSettingsVersion()
     }
 
     fun getRejectPickupSelections(context: Context): Map<String, Set<String>> = emptyMap()
@@ -208,6 +213,7 @@ object AreaPrefs {
     fun setPickupKeywords(context: Context, words: List<String>) {
         val clean = words.map { it.trim() }.filter { it.isNotEmpty() }
         pickupKeywordsCache = clean
+        bumpSettingsVersion()
         prefs(context).edit().putString(KEY_PICKUP_KEYWORDS, clean.joinToString("\n")).apply()
     }
 
@@ -219,6 +225,7 @@ object AreaPrefs {
     fun setMaxPickupKm(context: Context, km: Float) {
         val clean = km.coerceAtLeast(0f)
         maxPickupKmCache = clean
+        bumpSettingsVersion()
         prefs(context).edit().putFloat(KEY_MAX_PICKUP_KM, clean).apply()
     }
 
@@ -230,19 +237,45 @@ object AreaPrefs {
 
     fun setAllowPickupWhenKmMissing(context: Context, allow: Boolean) {
         allowMissingKmCache = allow
+        bumpSettingsVersion()
         prefs(context).edit().putBoolean(KEY_ALLOW_MISSING_KM, allow).apply()
     }
 
     private val DIST_TOKEN_RE = Regex("(\\d+(?:[.,]\\d+)?)\\s*(kms?|kilometers?|meters?|mtrs?|m)\\b", RegexOption.IGNORE_CASE)
+    private val METER_QUAL_RE = Regex("^\\s*(?:away|from\\s+you|\\))", RegexOption.IGNORE_CASE)
     private val TOTAL_TRIP_TAG_RE = Regex("\\b(?:total|trip|fare|est(?:imated)?|overall)\\b", RegexOption.IGNORE_CASE)
     private val NON_PICKUP_DIST_TAG_RE = Regex("\\b(?:drop(?:[\\s-]*off)?|destination|deliver(?:y)?|total|trip|fare|est(?:imated)?|overall)\\b", RegexOption.IGNORE_CASE)
 
+    private fun hasDistanceUnitHint(text: String): Boolean {
+        var hasDigit = false
+        for (i in 0 until text.length) {
+            val c = text[i]
+            if (c in '0'..'9') {
+                hasDigit = true
+                break
+            }
+        }
+        if (!hasDigit) return false
+        return text.contains("km", ignoreCase = true) ||
+            text.contains("meter", ignoreCase = true) ||
+            text.contains("mtr", ignoreCase = true) ||
+            text.contains(" m)", ignoreCase = true) ||
+            text.contains(" m ", ignoreCase = true)
+    }
+
     fun extractDistanceKm(text: String): Float? {
+        if (!hasDistanceUnitHint(text)) return null
         for (m in DIST_TOKEN_RE.findAll(text)) {
             val rawNum = m.groupValues.getOrNull(1)?.replace(',', '.') ?: continue
             val unit = m.groupValues.getOrNull(2)?.lowercase() ?: "km"
             val valNum = rawNum.toFloatOrNull() ?: continue
-            if (unit == "m" && valNum < 15f) continue
+            // Address ke andar "131 M Block" ya "200 M" ko galti se pickup distance mat maano
+            if (unit == "m") {
+                if (valNum < 50f) continue
+                val after = text.substring((m.range.last + 1).coerceAtMost(text.length), (m.range.last + 14).coerceAtMost(text.length))
+                val prevCh = if (m.range.first > 0) text[m.range.first - 1] else ' '
+                if (prevCh != '(' && !METER_QUAL_RE.containsMatchIn(after)) continue
+            }
             val km = if (unit.startsWith("m")) valNum / 1000f else valNum
 
             // Kabhi bhi Drop / Total / Trip / Fare ki doori ko Pickup KM mat maano
@@ -312,13 +345,15 @@ object AreaPrefs {
         val hasPickupKm = maxPickupKm > 0f
 
         val fullNorm = normalize(rawScreenText)
-        // splitOrder ek hi baar chalao
-        val (pickupText, dropText) = splitOrder(rawScreenText)
+        // splitOrder ek hi baar chalao (with confidence flag so Drop KM never leaks into Pickup KM)
+        val split = splitOrderDetailed(rawScreenText)
+        val pickupText = split.pickup
+        val dropText = split.drop
 
         // 1. Accept (A) Drop check
         if (!selectionsMatchText(context, dropSelections, dropText, fullNorm)) return false
 
-        // 3. Accept (A) Pickup check:
+        // 2. Accept (A) Pickup check:
         // - Sirf KM set ho -> KM match
         // - Sirf Location/Naam set ho -> Location/Naam match
         // - DONO set hon -> DONO (Location/Naam AUR KM) match hone par hi order uthega
@@ -330,7 +365,9 @@ object AreaPrefs {
         if (!locMatched) return false
 
         if (hasPickupKm) {
-            val pickupDistKm = extractDistanceKm(pickupText)
+            // Sirf confident split par hi pickup KM check karo — warna Drop ki "(50.3 km)"
+            // galti se pickup distance ban kar order slow/reject kar deti thi!
+            val pickupDistKm = if (split.confident) extractDistanceKm(pickupText) else null
             val kmMatched = if (pickupDistKm != null) {
                 pickupDistKm <= maxPickupKm + 0.0001f
             } else {
@@ -345,7 +382,7 @@ object AreaPrefs {
     // ---------- Order card ko pickup / drop me todna ----------
 
     private val ACCEPT_IN = Regex("accept\\s*in", RegexOption.IGNORE_CASE)
-    private val KM_HEADER = Regex("(?:\\(\\s*)?\\d+(?:[.,]\\d+)?\\s*(?:kms?|kilometers?|meters?|mtrs?|m)(?:\\s*away|\\s*from\\s*you)?(?:\\s*\\))?", RegexOption.IGNORE_CASE)
+    private val KM_HEADER = Regex("(?:\\(\\s*)?\\d+(?:[.,]\\d+)?\\s*(?:(?:kms?|kilometers?|meters?|mtrs?)(?:\\s*away|\\s*from\\s*you)?\\b|m(?:\\s*away|\\s*from\\s*you|\\s*\\)))(?:\\s*\\))?", RegexOption.IGNORE_CASE)
     private val STANDALONE_KM_RE = Regex("^(?:\\(\\s*)?\\d+(?:[.,]\\d+)?\\s*(?:kms?|kilometers?|meters?|mtrs?|m)(?:\\s*away|\\s*from\\s*you)?(?:\\s*\\))?$", RegexOption.IGNORE_CASE)
     private val LINE_SPLIT_RE = Regex("\\s*\\|\\s*|\\n+")
     private val PICKUP_LABEL_RE = Regex("\\bpick[\\s-]*up\\b", RegexOption.IGNORE_CASE)
@@ -371,7 +408,14 @@ object AreaPrefs {
      * 3) Drop label only fallback
      * 4) 2 address blocks (6-digit PIN / India / city) par
      */
+    private data class OrderSplit(val pickup: String, val drop: String, val confident: Boolean)
+
     private fun splitOrder(rawText: String): Pair<String, String> {
+        val s = splitOrderDetailed(rawText)
+        return s.pickup to s.drop
+    }
+
+    private fun splitOrderDetailed(rawText: String): OrderSplit {
         var t = rawText
         val acc = ACCEPT_IN.find(t)
         if (acc != null) t = t.substring(0, acc.range.first)
@@ -390,7 +434,7 @@ object AreaPrefs {
         if (pLabelIdx >= 0 && dLabelIdx > pLabelIdx) {
             val pick = lines.subList(pLabelIdx, dLabelIdx).joinToString(" | ")
             val drop = lines.subList(dLabelIdx, lines.size).joinToString(" | ")
-            return normalize(pick) to normalize(drop)
+            return OrderSplit(normalize(pick), normalize(drop), confident = true)
         }
 
         // 2. Distance headers (Total/Trip/Fare aur lambi address lines exclude)
@@ -428,7 +472,7 @@ object AreaPrefs {
             if (s2 > s1) {
                 val pick = lines.subList(s1, s2).joinToString(" | ")
                 val drop = lines.subList(s2, lines.size).joinToString(" | ")
-                return normalize(pick) to normalize(drop)
+                return OrderSplit(normalize(pick), normalize(drop), confident = true)
             }
         }
 
@@ -437,7 +481,26 @@ object AreaPrefs {
             val startPick = if (FARE_ONLY_RE.containsMatchIn(lines[0]) && dLabelIdx > 1) 1 else 0
             val pick = lines.subList(startPick, dLabelIdx).joinToString(" | ")
             val drop = lines.subList(dLabelIdx, lines.size).joinToString(" | ")
-            return normalize(pick) to normalize(drop)
+            return OrderSplit(normalize(pick), normalize(drop), confident = true)
+        }
+
+        // 2b. Single leg-distance header (Porter popup: Pickup has NO km, Drop shows "Sector 62 (50.3 km)")
+        if (legDistIdx.size == 1 && dLabelIdx < 0) {
+            val onlyIdx = legDistIdx[0]
+            val startPick = if (lines.isNotEmpty() && FARE_ONLY_RE.containsMatchIn(lines[0])) 1 else 0
+            val onlyTrimmed = lines[onlyIdx].trim()
+            var dropStart = onlyIdx
+            if (onlyIdx - 1 > startPick &&
+                (onlyTrimmed.startsWith("(") || STANDALONE_KM_RE.matches(onlyTrimmed)) &&
+                !isNonPlaceHeaderLine(lines[onlyIdx - 1])
+            ) {
+                dropStart = onlyIdx - 1
+            }
+            if (dropStart > startPick) {
+                val pick = lines.subList(startPick, dropStart).joinToString(" | ")
+                val drop = lines.subList(dropStart, lines.size).joinToString(" | ")
+                return OrderSplit(normalize(pick), normalize(drop), confident = true)
+            }
         }
 
         // 4. Two address blocks fallback
@@ -450,12 +513,12 @@ object AreaPrefs {
                 val startPick = if (FARE_ONLY_RE.containsMatchIn(lines[0]) && splitAfterFirstAddr > 1) 1 else 0
                 val pick = lines.subList(startPick, splitAfterFirstAddr).joinToString(" | ")
                 val drop = lines.subList(splitAfterFirstAddr, lines.size).joinToString(" | ")
-                return normalize(pick) to normalize(drop)
+                return OrderSplit(normalize(pick), normalize(drop), confident = true)
             }
         }
 
         val all = normalize(t)
-        return all to all
+        return OrderSplit(all, all, confident = false)
     }
 
     // ---------- Poore shabd ka match (Sector 5 ko Sector 50/51/56 se alag rakhta hai) ----------

@@ -19,7 +19,7 @@ const KEY_ALLOW_MISSING_KM = 'clicker_area_prefs_allow_missing_km';
 
 const WHITESPACE_RE = /\s+/g;
 const ACCEPT_IN_RE = /accept\s*in/i;
-const KM_HEADER_RE = /(?:\(\s*)?\d+(?:[.,]\d+)?\s*(?:kms?|kilometers?|meters?|mtrs?|m)(?:\s*away|\s*from\s*you)?(?:\s*\))?/i;
+const KM_HEADER_RE = /(?:\(\s*)?\d+(?:[.,]\d+)?\s*(?:(?:kms?|kilometers?|meters?|mtrs?)(?:\s*away|\s*from\s*you)?\b|m(?:\s*away|\s*from\s*you|\s*\)))(?:\s*\))?/i;
 const TOTAL_TRIP_TAG_RE = /\b(?:total|trip|fare|est(?:imated)?|overall)\b/i;
 const NON_PICKUP_DIST_TAG_RE = /\b(?:drop(?:[\s-]*off)?|destination|deliver(?:y)?|total|trip|fare|est(?:imated)?|overall)\b/i;
 const DIST_TOKEN_RE = /(\d+(?:[.,]\d+)?)\s*(kms?|kilometers?|meters?|mtrs?|m)\b/gi;
@@ -238,7 +238,18 @@ function isNonPlaceHeaderLine(line: string): boolean {
   return false;
 }
 
+export interface OrderSplitResult {
+  pickupText: string;
+  dropText: string;
+  confident: boolean;
+}
+
 export function splitOrder(rawText: string): [string, string] {
+  const s = splitOrderDetailed(rawText);
+  return [s.pickupText, s.dropText];
+}
+
+export function splitOrderDetailed(rawText: string): OrderSplitResult {
   let t = rawText;
   const accMatch = ACCEPT_IN_RE.exec(t);
   if (accMatch && accMatch.index >= 0) {
@@ -255,7 +266,7 @@ export function splitOrder(rawText: string): [string, string] {
   if (pLabelIdx >= 0 && dLabelIdx > pLabelIdx) {
     const pick = lines.slice(pLabelIdx, dLabelIdx).join(' | ');
     const drop = lines.slice(dLabelIdx).join(' | ');
-    return [normalize(pick), normalize(drop)];
+    return { pickupText: normalize(pick), dropText: normalize(drop), confident: true };
   }
 
   // 2. Distance header splitting (e.g. Sector 34 (2.9 km) ... Sector 52 (6.9 km))
@@ -299,7 +310,7 @@ export function splitOrder(rawText: string): [string, string] {
     if (s2 > s1) {
       const pick = lines.slice(s1, s2).join(' | ');
       const drop = lines.slice(s2).join(' | ');
-      return [normalize(pick), normalize(drop)];
+      return { pickupText: normalize(pick), dropText: normalize(drop), confident: true };
     }
   }
 
@@ -308,7 +319,27 @@ export function splitOrder(rawText: string): [string, string] {
     const startPick = FARE_ONLY_RE.test(lines[0]) && dLabelIdx > 1 ? 1 : 0;
     const pick = lines.slice(startPick, dLabelIdx).join(' | ');
     const drop = lines.slice(dLabelIdx).join(' | ');
-    return [normalize(pick), normalize(drop)];
+    return { pickupText: normalize(pick), dropText: normalize(drop), confident: true };
+  }
+
+  // 2b. Single leg-distance header (Porter popup: Pickup has NO km, Drop shows "Sector 62 (50.3 km)")
+  if (legDistIdx.length === 1 && dLabelIdx < 0) {
+    const onlyIdx = legDistIdx[0];
+    const startPick = lines.length > 0 && FARE_ONLY_RE.test(lines[0]) ? 1 : 0;
+    const onlyTrimmed = lines[onlyIdx].trim();
+    let dropStart = onlyIdx;
+    if (
+      onlyIdx - 1 > startPick &&
+      (onlyTrimmed.startsWith('(') || STANDALONE_KM_RE.test(onlyTrimmed)) &&
+      !isNonPlaceHeaderLine(lines[onlyIdx - 1])
+    ) {
+      dropStart = onlyIdx - 1;
+    }
+    if (dropStart > startPick) {
+      const pick = lines.slice(startPick, dropStart).join(' | ');
+      const drop = lines.slice(dropStart).join(' | ');
+      return { pickupText: normalize(pick), dropText: normalize(drop), confident: true };
+    }
   }
 
   // 4. Fallback: two address blocks ending with 6-digit PIN, ", India", or city+address
@@ -321,12 +352,12 @@ export function splitOrder(rawText: string): [string, string] {
       const startPick = FARE_ONLY_RE.test(lines[0]) && splitAfterFirstAddr > 1 ? 1 : 0;
       const pick = lines.slice(startPick, splitAfterFirstAddr).join(' | ');
       const drop = lines.slice(splitAfterFirstAddr).join(' | ');
-      return [normalize(pick), normalize(drop)];
+      return { pickupText: normalize(pick), dropText: normalize(drop), confident: true };
     }
   }
 
   const all = normalize(t);
-  return [all, all];
+  return { pickupText: all, dropText: all, confident: false };
 }
 
 export function isTripDetailsScreen(screenText: string): boolean {
@@ -349,6 +380,7 @@ export function isTripDetailsScreen(screenText: string): boolean {
     'reached pickup',
     'reached drop',
     'collect cash',
+    'order confirmed',
   ];
   if (strongMarkers.some((m) => raw.includes(m))) return true;
   const softMarkers = ['view details', 'drop at', 'pickup from', 'trip started'];
@@ -477,7 +509,12 @@ export function extractDistanceKm(text: string): number | null {
     const unit = (match[2] ?? 'km').toLowerCase();
     const val = Number(rawNum);
     if (!Number.isFinite(val)) continue;
-    if (unit === 'm' && val < 15) continue;
+    if (unit === 'm') {
+      if (val < 50) continue;
+      const after = text.slice(match.index + match[0].length, match.index + match[0].length + 14);
+      const prevCh = match.index > 0 ? text[match.index - 1] : ' ';
+      if (prevCh !== '(' && !/^\s*(?:away|from\s+you|\))/i.test(after)) continue;
+    }
     const km = unit.startsWith('m') ? val / 1000 : val;
 
     // Never treat Drop / Total / Trip / Fare distances as Pickup distance
@@ -551,8 +588,9 @@ export function analyzeScreenText(rawScreenText: string): MatchAnalysis {
   const maxPickupKm = getMaxPickupKm();
   const allowMissingKm = getAllowPickupWhenKmMissing();
   const fullNorm = normalize(rawScreenText);
-  const [pickupText, dropText] = splitOrder(rawScreenText);
-  const pickupDistanceKm = extractDistanceKm(pickupText);
+  const split = splitOrderDetailed(rawScreenText);
+  const { pickupText, dropText } = split;
+  const pickupDistanceKm = split.confident ? extractDistanceKm(pickupText) : null;
   const tripDetails = isTripDetailsScreen(rawScreenText);
   const hasAcceptWord = screenHasAcceptWord(rawScreenText);
 
