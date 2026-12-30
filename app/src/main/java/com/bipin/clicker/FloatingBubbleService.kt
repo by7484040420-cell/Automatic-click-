@@ -70,7 +70,7 @@ class FloatingBubbleService : Service() {
         }
 
         if (!PermissionManager.isEverythingReady(this)) {
-            AreaPrefs.setPaused(this, true)
+            // Transient permission flicker par poore app ko permanently pause mat karo
             isRunning = false
             stopSelf()
             return

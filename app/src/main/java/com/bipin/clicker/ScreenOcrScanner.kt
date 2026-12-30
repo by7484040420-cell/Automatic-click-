@@ -121,6 +121,7 @@ object ScreenOcrScanner {
                 executor,
                 object : AccessibilityService.TakeScreenshotCallback {
                     override fun onSuccess(screenshot: AccessibilityService.ScreenshotResult) {
+                        try {
                         val buffer = screenshot.hardwareBuffer
                         val hwBmp = try {
                             Bitmap.wrapHardwareBuffer(buffer, screenshot.colorSpace)
@@ -166,7 +167,8 @@ object ScreenOcrScanner {
                         val invScale = if (usedScaled) 1f / scale else 1f
                         val yOffset = if (usedScaled) cropTop else 0
 
-                        recognizer.process(InputImage.fromBitmap(ocrBmp, 0))
+                        try {
+                            recognizer.process(InputImage.fromBitmap(ocrBmp, 0))
                             .addOnSuccessListener(executor) { text ->
                                 val lines = ArrayList<Line>()
                                 for (block in text.textBlocks) {
@@ -191,6 +193,13 @@ object ScreenOcrScanner {
                                 try { bmp.recycle() } catch (_: Exception) {}
                                 onResult(null, "OCR fail: ${e.message}")
                             }
+                        } catch (e: Throwable) {
+                            try { bmp.recycle() } catch (_: Exception) {}
+                            onResult(null, "OCR exception: ${e.message}")
+                        }
+                        } catch (e: Throwable) {
+                            onResult(null, "screenshot parse exception: ${e.message}")
+                        }
                     }
 
                     override fun onFailure(errorCode: Int) {

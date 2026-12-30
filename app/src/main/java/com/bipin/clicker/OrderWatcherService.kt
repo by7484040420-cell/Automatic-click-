@@ -51,6 +51,10 @@ class OrderWatcherService : AccessibilityService() {
         // animation frames NEVER block a real order from being picked up!
         private const val PREMATCH_POS_TTL_MS = 3500L
         private const val PREMATCH_NEG_TTL_MS = 220L
+        // Self-healing watchdog timeouts: long sessions (morning -> evening) me agar Android
+        // koi callback drop kar de to bhi OCR, verify ya swipe kabhi permanently hang nahi hoga!
+        private const val OCR_STUCK_TIMEOUT_MS = 2500L
+        private const val VERIFY_STUCK_TIMEOUT_MS = 3000L
         // Ek order (popup) par fast retry limit
         private const val MAX_TRIES_PER_POPUP = 20
         // Ultra-fast 1st-shot swipe (18ms): beats every human while still delivering
@@ -93,46 +97,56 @@ class OrderWatcherService : AccessibilityService() {
     // FAST MANDATORY UPDATE CHECK: har 15 second me GitHub update.txt check
     private val updateCheckRunnable = object : Runnable {
         override fun run() {
-            val app = applicationContext
-            if (UpdateManager.isBlocked(app)) {
-                stopServiceOnMandatoryUpdate()
-            } else {
-                UpdateManager.checkAndPrompt(app, fromService = true) {
-                    if (UpdateManager.isBlocked(app)) {
-                        stopServiceOnMandatoryUpdate()
+            try {
+                val app = applicationContext
+                if (UpdateManager.isBlocked(app)) {
+                    stopServiceOnMandatoryUpdate()
+                } else {
+                    UpdateManager.checkAndPrompt(app, fromService = true) {
+                        if (UpdateManager.isBlocked(app)) {
+                            stopServiceOnMandatoryUpdate()
+                        }
                     }
                 }
+            } catch (e: Throwable) {
+                Log.e(TAG, "updateCheckRunnable error", e)
+            } finally {
+                handler.postDelayed(this, UPDATE_POLL_INTERVAL_MS)
             }
-            handler.postDelayed(this, UPDATE_POLL_INTERVAL_MS)
         }
     }
 
     // APPROVAL + FLEET HEARTBEAT + KILL SWITCH: har 1 minute me server + GitHub check
     private val licenseRunnable = object : Runnable {
         override fun run() {
-            val app = applicationContext
-            val runningNow = PermissionManager.isEverythingReady(app) &&
-                !AreaPrefs.isPaused(app) &&
-                !UpdateManager.isRemoteKilled(app) &&
-                !UpdateManager.isBlocked(app)
-            LicenseManager.sendHeartbeatAsync(
-                ctx = app,
-                isRunning = runningNow,
-                accessibilityOn = true,
-                ordersAccepted = AreaPrefs.getOrdersAcceptedCount(app)
-            ) {
-                if (UpdateManager.isRemoteKilled(app)) {
-                    stopServiceOnRemoteKill()
-                } else if (UpdateManager.isBlocked(app)) {
-                    stopServiceOnMandatoryUpdate()
+            try {
+                val app = applicationContext
+                val runningNow = PermissionManager.isEverythingReady(app) &&
+                    !AreaPrefs.isPaused(app) &&
+                    !UpdateManager.isRemoteKilled(app) &&
+                    !UpdateManager.isBlocked(app)
+                LicenseManager.sendHeartbeatAsync(
+                    ctx = app,
+                    isRunning = runningNow,
+                    accessibilityOn = true,
+                    ordersAccepted = AreaPrefs.getOrdersAcceptedCount(app)
+                ) {
+                    if (UpdateManager.isRemoteKilled(app)) {
+                        stopServiceOnRemoteKill()
+                    } else if (UpdateManager.isBlocked(app)) {
+                        stopServiceOnMandatoryUpdate()
+                    }
                 }
-            }
-            LicenseManager.refreshAsync(app) {
-                if (UpdateManager.isRemoteKilled(app)) {
-                    stopServiceOnRemoteKill()
+                LicenseManager.refreshAsync(app) {
+                    if (UpdateManager.isRemoteKilled(app)) {
+                        stopServiceOnRemoteKill()
+                    }
                 }
+            } catch (e: Throwable) {
+                Log.e(TAG, "licenseRunnable error", e)
+            } finally {
+                handler.postDelayed(this, HEARTBEAT_INTERVAL_MS)
             }
-            handler.postDelayed(this, HEARTBEAT_INTERVAL_MS)
         }
     }
 
@@ -190,6 +204,8 @@ class OrderWatcherService : AccessibilityService() {
     }
     private val ocrLock = Any()
     @Volatile private var ocrBusy = false
+    @Volatile private var ocrBusySinceUptime = 0L
+    @Volatile private var verifyStartedAtUptime = 0L
     @Volatile private var lastOcrHeartbeat = 0L
     private var ocrNoSupportShown = false
     @Volatile private var slideInFlightUntil = 0L
@@ -209,7 +225,8 @@ class OrderWatcherService : AccessibilityService() {
 
     private fun refreshCachedCapabilities(force: Boolean = false): Boolean {
         val now = SystemClock.uptimeMillis()
-        if (!force && now - lastCapRefreshUptime < 10_000L) {
+        val capTtl = if (canPerformGesturesCached) 10_000L else 1_000L
+        if (!force && now - lastCapRefreshUptime < capTtl) {
             return canPerformGesturesCached
         }
         val canGesture = try {
@@ -226,6 +243,18 @@ class OrderWatcherService : AccessibilityService() {
         super.onServiceConnected()
         instance = this
         SwipeZone.service = this
+        ocrBusy = false
+        ocrBusySinceUptime = 0L
+        verifyAttemptsLeft = 0
+        verifyMissStreak = 0
+        verifyStartedAtUptime = 0L
+        slideInFlightUntil = 0L
+        lastSignature = null
+        lastOcrSignature = null
+        lastPreMatch = null
+        lastOcrPreMatch = null
+        retryRunning = false
+        riseWatchRunning = false
         SwipeZone.ensureAutoCalibrated(applicationContext)
         refreshCachedCapabilities(force = true)
         UpdateManager.refreshCurrentCode(applicationContext)
@@ -311,8 +340,9 @@ class OrderWatcherService : AccessibilityService() {
         if (evPkg == packageName || isIgnoredPackage(evPkg)) return
         if (LicenseManager.isOwnUiOpening() && isOwnAppInForeground()) return
         if (AreaPrefs.isPaused(applicationContext)) return
+        // Transient OEM/Doze flicker par kabhi bhi permanently setPaused(true) mat karo!
+        // Sirf is event ko skip karo; agla event aate hi service khud wapas chalegi.
         if (!PermissionManager.isEverythingReadyFast(applicationContext)) {
-            AreaPrefs.setPaused(applicationContext, true)
             return
         }
         if (UpdateManager.isBlocked(applicationContext)) {
@@ -343,6 +373,10 @@ class OrderWatcherService : AccessibilityService() {
                 ) {
                     val nowUp = SystemClock.uptimeMillis()
                     turboOcrUntil = maxOf(turboOcrUntil, nowUp + 1200L)
+                    if (ocrBusy && (nowUp - ocrBusySinceUptime > OCR_STUCK_TIMEOUT_MS)) {
+                        ocrBusy = false
+                        ocrBusySinceUptime = 0L
+                    }
                     if (!ocrBusy) {
                         lastEventOcrKickAt = nowUp
                         scheduleNextOcr(0L)
@@ -529,37 +563,72 @@ class OrderWatcherService : AccessibilityService() {
     // taaki agar target app events suppress bhi kare, to bhi 8-16ms ke andar order turant pakda jaye.
     private val activeWatchRunnable = object : Runnable {
         override fun run() {
-            val app = applicationContext
-            if (AreaPrefs.isPaused(app) ||
-                !LicenseManager.isActive(app) ||
-                UpdateManager.isBlocked(app) ||
-                UpdateManager.isRemoteKilled(app) ||
-                LicenseManager.isOwnUiOpening()
-            ) {
-                handler.postDelayed(this, 250L)
-                return
+            var nextDelay = ACTIVE_WATCH_IDLE_MS
+            try {
+                val app = applicationContext
+                val nowUp = SystemClock.uptimeMillis()
+                // Self-heal any stuck transient guards after long sessions
+                if (verifyAttemptsLeft > 0 && verifyStartedAtUptime > 0L && (nowUp - verifyStartedAtUptime > VERIFY_STUCK_TIMEOUT_MS)) {
+                    verifyAttemptsLeft = 0
+                    verifyMissStreak = 0
+                    verifyStartedAtUptime = 0L
+                    lastSignature = null
+                }
+                if (slideInFlightUntil > 0L && (nowUp >= slideInFlightUntil || slideInFlightUntil - nowUp > 250L)) {
+                    slideInFlightUntil = 0L
+                }
+                if (ocrBusy && ocrBusySinceUptime > 0L && (nowUp - ocrBusySinceUptime > OCR_STUCK_TIMEOUT_MS)) {
+                    ocrBusy = false
+                    ocrBusySinceUptime = 0L
+                    scheduleNextOcr(0L)
+                }
+                val pm = powerManager
+                if (pm != null && !pm.isInteractive) {
+                    nextDelay = 500L
+                    return
+                }
+                if (AreaPrefs.isPaused(app) ||
+                    !LicenseManager.isActive(app) ||
+                    UpdateManager.isBlocked(app) ||
+                    UpdateManager.isRemoteKilled(app) ||
+                    LicenseManager.isOwnUiOpening()
+                ) {
+                    nextDelay = 250L
+                    return
+                }
+                if (verifyAttemptsLeft <= 0 && nowUp >= slideInFlightUntil) {
+                    scanNow(forceImmediate = true)
+                }
+                nextDelay = if (nowUp < turboOcrUntil) ACTIVE_WATCH_TURBO_MS else ACTIVE_WATCH_IDLE_MS
+            } catch (e: Throwable) {
+                Log.e(TAG, "activeWatchRunnable error", e)
+                nextDelay = 50L
+            } finally {
+                handler.postDelayed(this, nextDelay)
             }
-            if (verifyAttemptsLeft <= 0 && SystemClock.uptimeMillis() >= slideInFlightUntil) {
-                scanNow(forceImmediate = true)
-            }
-            val delay = if (SystemClock.uptimeMillis() < turboOcrUntil) ACTIVE_WATCH_TURBO_MS else ACTIVE_WATCH_IDLE_MS
-            handler.postDelayed(this, delay)
         }
     }
 
     private val riseWatchRunnable = object : Runnable {
         override fun run() {
-            if (AreaPrefs.isPaused(applicationContext) || !LicenseManager.isActive(applicationContext)) {
-                riseWatchRunning = false
-                return
-            }
-            if (SystemClock.uptimeMillis() > riseWatchUntil) {
-                riseWatchRunning = false
-                return
-            }
-            scanNow(forceImmediate = true)
-            if (riseWatchRunning) {
-                handler.postDelayed(this, RISE_WATCH_MS)
+            try {
+                if (AreaPrefs.isPaused(applicationContext) || !LicenseManager.isActive(applicationContext)) {
+                    riseWatchRunning = false
+                    return
+                }
+                if (SystemClock.uptimeMillis() > riseWatchUntil) {
+                    riseWatchRunning = false
+                    return
+                }
+                scanNow(forceImmediate = true)
+            } catch (e: Throwable) {
+                Log.e(TAG, "riseWatchRunnable error", e)
+            } finally {
+                if (riseWatchRunning && SystemClock.uptimeMillis() <= riseWatchUntil) {
+                    handler.postDelayed(this, RISE_WATCH_MS)
+                } else {
+                    riseWatchRunning = false
+                }
             }
         }
     }
@@ -615,6 +684,7 @@ class OrderWatcherService : AccessibilityService() {
                     if (isTripDetailsScreen(screenText)) {
                         verifyAttemptsLeft = 0
                         verifyMissStreak = 0
+                        verifyStartedAtUptime = 0L
                         lastSignature = null
                         setStatus("ACTION RESULT UNKNOWN")
                         try { root.recycle() } catch (_: Exception) {}
@@ -646,6 +716,7 @@ class OrderWatcherService : AccessibilityService() {
                 }
                 verifyAttemptsLeft = 0
                 verifyMissStreak = 0
+                verifyStartedAtUptime = 0L
                 lastSignature = null
                 setStatus("ACTION RESULT UNKNOWN")
                 reportDebug(
@@ -684,6 +755,7 @@ class OrderWatcherService : AccessibilityService() {
         verifyAttemptsLeft = VERIFY_MAX_ATTEMPTS
         verifySwipesDone = 0
         verifyMissStreak = 0
+        verifyStartedAtUptime = SystemClock.uptimeMillis()
         handler.removeCallbacks(verifyRunnable)
         handler.postDelayed(verifyRunnable, initialDelayMs.coerceAtLeast(1L))
     }
@@ -943,7 +1015,14 @@ class OrderWatcherService : AccessibilityService() {
     // ------------------------------------------------------------------
     private val ocrRunnable = object : Runnable {
         override fun run() {
-            runOcrOnce()
+            try {
+                runOcrOnce()
+            } catch (e: Throwable) {
+                Log.e(TAG, "ocrRunnable error", e)
+                ocrBusy = false
+                ocrBusySinceUptime = 0L
+                scheduleNextOcr(OCR_INTERVAL_MS)
+            }
         }
     }
 
@@ -1018,10 +1097,18 @@ class OrderWatcherService : AccessibilityService() {
 
         synchronized(ocrLock) {
             if (ocrBusy) {
-                ocrPendingImmediate = true
-                return
+                if (ocrBusySinceUptime > 0L && (nowUp - ocrBusySinceUptime > OCR_STUCK_TIMEOUT_MS)) {
+                    // Android takeScreenshot callback kabhi dropped reh gaya ho -> auto-recover!
+                    ocrBusy = false
+                    ocrBusySinceUptime = 0L
+                } else {
+                    ocrPendingImmediate = true
+                    scheduleNextOcr(120L)
+                    return
+                }
             }
             ocrBusy = true
+            ocrBusySinceUptime = nowUp
             ocrPendingImmediate = false
         }
         val ignoreAboveY = DebugOverlay.occupiedBottomPx()
@@ -1029,6 +1116,7 @@ class OrderWatcherService : AccessibilityService() {
             if (res == null) {
                 handler.post {
                     ocrBusy = false
+                    ocrBusySinceUptime = 0L
                     val isRateLimited = err?.contains("error 3") == true
                     if (err != null && !isRateLimited) reportDebug("OCR: $err")
                     val turboActive = SystemClock.uptimeMillis() < turboOcrUntil
@@ -1047,6 +1135,7 @@ class OrderWatcherService : AccessibilityService() {
                     try { res.bitmap.recycle() } catch (_: Exception) {}
                     handler.post {
                         ocrBusy = false
+                        ocrBusySinceUptime = 0L
                         ocrPendingImmediate = false
                         scheduleNextOcr(1L)
                     }
@@ -1068,6 +1157,7 @@ class OrderWatcherService : AccessibilityService() {
 
                 val commit = Runnable {
                     ocrBusy = false
+                    ocrBusySinceUptime = 0L
                     val kickNow = ocrPendingImmediate
                     ocrPendingImmediate = false
                     if (preMatchedEarly) {
