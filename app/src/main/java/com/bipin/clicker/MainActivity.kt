@@ -358,16 +358,16 @@ class MainActivity : AppCompatActivity() {
             else -> "\u25CF ON"
         }
         binding.btnStartStop.backgroundTintList =
-            ColorStateList.valueOf(Color.parseColor(if (running) "#43A047" else "#C62828"))
+            ColorStateList.valueOf(Color.parseColor(if (running) "#10B981" else "#EF4444"))
 
         // Location button lock/unlock state based on all settings
         binding.btnSetArea.text = if (allReady) "LOCATION\n(ACCEPT)" else "\uD83D\uDD12 LOCATION\n(ACCEPT)"
         binding.btnSetArea.backgroundTintList =
-            ColorStateList.valueOf(Color.parseColor(if (allReady) "#5E35B1" else "#424242"))
+            ColorStateList.valueOf(Color.parseColor(if (allReady) "#F59E0B" else "#1B232C"))
         binding.btnSetArea.alpha = if (allReady) 1.0f else 0.75f
 
         binding.btnSwipeZone.backgroundTintList =
-            ColorStateList.valueOf(Color.parseColor(if (allReady) "#5E35B1" else "#424242"))
+            ColorStateList.valueOf(Color.parseColor(if (allReady) "#F59E0B" else "#1B232C"))
         binding.btnSwipeZone.alpha = if (allReady) 1.0f else 0.75f
 
         // Sirf dikkat ho tab hi permission wali lines/button dikhao
@@ -378,7 +378,7 @@ class MainActivity : AppCompatActivity() {
         binding.btnFloatingBubble.text =
             if (bubbleOn) "\u2705 Floating Bubble: ON (Auto)" else "Floating Bubble: OFF (ON Karein)"
         binding.btnFloatingBubble.backgroundTintList =
-            ColorStateList.valueOf(Color.parseColor(if (bubbleOn) "#2E7D32" else "#5E35B1"))
+            ColorStateList.valueOf(Color.parseColor(if (bubbleOn) "#10B981" else "#F59E0B"))
         binding.btnSwipeZone.text = when {
             !SwipeZone.isSet(this) -> "SWIPE ZONE"
             SwipeZone.isManualLocked(this) -> "SWIPE ZONE ✅\n(Manual)"

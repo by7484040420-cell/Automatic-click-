@@ -3,16 +3,36 @@
 @layer base {
   :root {
     color-scheme: dark;
+    --sg-bg: #0a0d10;
+    --sg-surface: #141a21;
+    --sg-surface-raised: #1b232c;
+    --sg-border: #25303c;
+    --sg-text: #f1f5f9;
+    --sg-muted: #8a99a8;
+    --sg-amber: #f59e0b;
+    --sg-amber-strong: #d97706;
+    --sg-mint: #10b981;
+    --sg-coral: #ef4444;
+  }
+
+  html,
+  body {
+    background-color: var(--sg-bg);
+    color: var(--sg-text);
   }
 
   body {
     font-family: 'DM Sans', system-ui, -apple-system, sans-serif;
-    background-color: #121212;
-    color: #ffffff;
+    letter-spacing: 0.005em;
   }
 
-  h1, h2, h3, h4, .font-display {
+  h1,
+  h2,
+  h3,
+  h4,
+  .font-display {
     font-family: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+    text-wrap: balance;
   }
 
   .font-mono-tabular {
@@ -28,4 +48,41 @@
   [role="button"] {
     touch-action: manipulation;
   }
+
+  button:not(:disabled),
+  a {
+    transition-property: color, background-color, border-color, transform, opacity;
+    transition-duration: 140ms;
+    transition-timing-function: cubic-bezier(0.16, 1, 0.3, 1);
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.01ms !important;
+      scroll-behavior: auto !important;
+    }
+  }
+}
+
+/* Crisp thin scrollbar for dark obsidian canvas */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #25303c;
+  border-radius: 999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #364556;
 }

@@ -116,7 +116,7 @@ class PermissionSetupActivity : AppCompatActivity() {
             "Jab tak upar ki sabhi 4 settings ON nahi hongi, tab tak Location set nahi hogi aur App OFF rahega."
         }
         binding.tvGateNotice.setTextColor(
-            android.graphics.Color.parseColor(if (allReady) "#81C784" else "#FFB74D")
+            android.graphics.Color.parseColor(if (allReady) "#10B981" else "#F59E0B")
         )
     }
 

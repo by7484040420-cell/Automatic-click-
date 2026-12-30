@@ -42,7 +42,7 @@ class LicenseActivity : AppCompatActivity() {
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
-            setBackgroundColor(Color.parseColor("#121212"))
+            setBackgroundColor(Color.parseColor("#0A0D10"))
             setPadding(pad, pad, pad, pad * 2)
         }
 
@@ -57,7 +57,7 @@ class LicenseActivity : AppCompatActivity() {
         root.addView(TextView(this).apply {
             text = "Neeche diya gaya apna code WhatsApp par bhejein (${LicenseManager.OWNER_WHATSAPP_DISPLAY}). Approval milne par 'Approval Check Karein' dabayein."
             textSize = 13f
-            setTextColor(Color.parseColor("#B0BEC5"))
+            setTextColor(Color.parseColor("#CBD5E1"))
             gravity = Gravity.CENTER
             setPadding(0, pad / 3, 0, pad)
         })
@@ -65,7 +65,7 @@ class LicenseActivity : AppCompatActivity() {
         root.addView(TextView(this).apply {
             text = "AAPKA DEVICE CODE"
             textSize = 11f
-            setTextColor(Color.parseColor("#9E9E9E"))
+            setTextColor(Color.parseColor("#8A99A8"))
             gravity = Gravity.CENTER
         })
 
@@ -93,8 +93,8 @@ class LicenseActivity : AppCompatActivity() {
 
         root.addView(Button(this).apply {
             text = "WhatsApp par Code Bhejein (${LicenseManager.OWNER_WHATSAPP_DISPLAY})"
-            setTextColor(Color.WHITE)
-            setBackgroundColor(Color.parseColor("#2E7D32"))
+            setTextColor(Color.parseColor("#0A0D10"))
+            setBackgroundColor(Color.parseColor("#F59E0B"))
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
@@ -104,8 +104,8 @@ class LicenseActivity : AppCompatActivity() {
 
         root.addView(Button(this).apply {
             text = "Help / Support — WhatsApp (${LicenseManager.OWNER_WHATSAPP_DISPLAY})"
-            setTextColor(Color.parseColor("#81C784"))
-            setBackgroundColor(Color.parseColor("#1D3324"))
+            setTextColor(Color.parseColor("#10B981"))
+            setBackgroundColor(Color.parseColor("#141A21"))
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
@@ -127,7 +127,7 @@ class LicenseActivity : AppCompatActivity() {
 
         statusView = TextView(this).apply {
             textSize = 14f
-            setTextColor(Color.parseColor("#FFB74D"))
+            setTextColor(Color.parseColor("#F59E0B"))
             gravity = Gravity.CENTER
             setPadding(0, pad, 0, 0)
         }

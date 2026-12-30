@@ -1,7 +1,13 @@
 <resources>
     <style name="Theme.BipinClicker" parent="Theme.MaterialComponents.DayNight.NoActionBar">
-        <item name="android:windowBackground">#121212</item>
-        <item name="android:statusBarColor">#121212</item>
-        <item name="android:navigationBarColor">#121212</item>
+        <item name="colorPrimary">#F59E0B</item>
+        <item name="colorPrimaryVariant">#D97706</item>
+        <item name="colorOnPrimary">#0A0D10</item>
+        <item name="colorSecondary">#10B981</item>
+        <item name="colorOnSecondary">#0A0D10</item>
+        <item name="android:windowBackground">#0A0D10</item>
+        <item name="android:statusBarColor">#0A0D10</item>
+        <item name="android:navigationBarColor">#0A0D10</item>
+        <item name="android:windowAnimationStyle">@null</item>
     </style>
 </resources>

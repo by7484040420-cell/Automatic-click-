@@ -3,7 +3,7 @@
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:orientation="vertical"
-    android:background="#121212"
+    android:background="#0A0D10"
     android:padding="16dp">
 
     <LinearLayout
@@ -34,12 +34,12 @@
         android:layout_height="48dp"
         android:hint="Location / sector search ya type karein"
         android:textColor="#FFFFFF"
-        android:textColorHint="#BDBDBD"
+        android:textColorHint="#7B8A99"
         android:singleLine="true"
         android:inputType="text"
         android:paddingStart="12dp"
         android:paddingEnd="12dp"
-        android:background="#2A2A2A"
+        android:background="@drawable/bg_input"
         android:layout_marginBottom="8dp" />
 
     <LinearLayout
@@ -47,7 +47,7 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_marginBottom="6dp"
-        android:background="#1E1E1E"
+        android:background="@drawable/bg_card"
         android:orientation="vertical"
         android:padding="10dp">
 
@@ -55,7 +55,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:text="Pickup Filter (KM + Khaas Naam + Niche Location) — sab ek jagah:"
-            android:textColor="#81C784"
+            android:textColor="#F59E0B"
             android:textSize="12sp"
             android:textStyle="bold" />
 
@@ -64,7 +64,7 @@
             android:layout_height="wrap_content"
             android:layout_marginTop="2dp"
             android:text="Location set ho to location se, KM set ho to KM meter se, dono khaali hon to Pickup kahin se bhi aur kitni bhi door se uth sakta hai."
-            android:textColor="#B0BEC5"
+            android:textColor="#CBD5E1"
             android:textSize="11sp" />
 
         <EditText
@@ -72,7 +72,7 @@
             android:layout_width="match_parent"
             android:layout_height="42dp"
             android:layout_marginTop="6dp"
-            android:background="#2A2A2A"
+            android:background="@drawable/bg_input"
             android:hint="Pickup Max KM (jaise: 2, 3 ya 3.5 — khaali = koi limit nahi)"
             android:inputType="numberDecimal"
             android:paddingStart="12dp"
@@ -191,7 +191,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="8dp"
-            android:background="#2A2A2A"
+            android:background="@drawable/bg_input"
             android:gravity="top|start"
             android:hint="Khaas jagah ke naam (jaise: Mote Lala, Gurudwara, Metro)"
             android:inputType="textMultiLine|textCapWords"
@@ -199,7 +199,7 @@
             android:minHeight="44dp"
             android:padding="10dp"
             android:textColor="#FFFFFF"
-            android:textColorHint="#BDBDBD"
+            android:textColorHint="#7B8A99"
             android:textSize="13sp" />
     </LinearLayout>
 

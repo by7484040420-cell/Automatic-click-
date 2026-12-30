@@ -159,9 +159,9 @@ class AreaPreferenceActivity : AppCompatActivity() {
 
     private fun refreshDistanceButtons() {
         val currentKm = binding.etMaxPickupKm.text?.toString()?.trim()?.replace(',', '.')?.toFloatOrNull() ?: 0f
-        val offColor = ColorStateList.valueOf(Color.parseColor("#2A2A2A"))
-        val activeGreen = ColorStateList.valueOf(Color.parseColor("#43A047"))
-        val activeRed = ColorStateList.valueOf(Color.parseColor("#C62828"))
+        val offColor = ColorStateList.valueOf(Color.parseColor("#1B232C"))
+        val activeGreen = ColorStateList.valueOf(Color.parseColor("#F59E0B"))
+        val activeRed = ColorStateList.valueOf(Color.parseColor("#EF4444"))
         binding.btnDistOff.backgroundTintList = if (currentKm <= 0f) activeRed else offColor
         val presets = listOf(
             binding.btnDist05 to 0.5f,
@@ -179,13 +179,13 @@ class AreaPreferenceActivity : AppCompatActivity() {
 
     private fun styleAcceptBox(tv: TextView, isActive: Boolean) {
         val dp = resources.displayMetrics.density
-        tv.setTextColor(if (isActive) Color.WHITE else Color.parseColor("#81C784"))
+        tv.setTextColor(if (isActive) Color.parseColor("#0A0D10") else Color.parseColor("#F59E0B"))
         tv.background = GradientDrawable().apply {
             cornerRadius = 8 * dp
-            setColor(if (isActive) Color.parseColor("#43A047") else Color.parseColor("#2A2A2A"))
+            setColor(if (isActive) Color.parseColor("#F59E0B") else Color.parseColor("#1B232C"))
             setStroke(
                 (1 * dp).toInt().coerceAtLeast(1),
-                if (isActive) Color.parseColor("#81C784") else Color.parseColor("#424242")
+                if (isActive) Color.parseColor("#F59E0B") else Color.parseColor("#25303C")
             )
         }
     }
@@ -215,7 +215,7 @@ class AreaPreferenceActivity : AppCompatActivity() {
 
         binding.cityContainer.addView(TextView(this).apply {
             text = "Jis location ka order uthana hai uske aage [A] (Accept) dabayein"
-            setTextColor(Color.parseColor("#B0BEC5"))
+            setTextColor(Color.parseColor("#CBD5E1"))
             textSize = 12f
             setPadding(0, 4, 0, 10)
         })
@@ -342,7 +342,7 @@ class AreaPreferenceActivity : AppCompatActivity() {
                 val input = EditText(this@AreaPreferenceActivity).apply {
                     hint = "Naya sector/area likhein"
                     setTextColor(Color.WHITE)
-                    setHintTextColor(Color.parseColor("#9E9E9E"))
+                    setHintTextColor(Color.parseColor("#8A99A8"))
                     layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
                 }
                 val addABtn = makeAcceptBox("+A", isActive = true)
@@ -371,7 +371,7 @@ class AreaPreferenceActivity : AppCompatActivity() {
                         gravity = Gravity.CENTER_VERTICAL
                         setPadding(8, 6, 4, 6)
                         if (locAccept) {
-                            setBackgroundColor(Color.argb(45, 67, 160, 71))
+                            setBackgroundColor(Color.argb(45, 245, 158, 11))
                         }
                     }
 
@@ -387,7 +387,7 @@ class AreaPreferenceActivity : AppCompatActivity() {
                     fun updateRowVisuals(acceptNow: Boolean) {
                         styleAcceptBox(boxA, isActive = acceptNow)
                         row.setBackgroundColor(
-                            if (acceptNow) Color.argb(45, 67, 160, 71) else Color.TRANSPARENT
+                            if (acceptNow) Color.argb(45, 245, 158, 11) else Color.TRANSPARENT
                         )
                     }
 

@@ -162,17 +162,17 @@ export const SwipeZoneView: React.FC<SwipeZoneViewProps> = ({
           <h1 className="font-display text-2xl font-bold text-white">
             Smart Auto + Manual Swipe Zone
           </h1>
-          <p className="mt-1 text-sm text-[#9E9E9E]">
+          <p className="mt-1 text-sm text-[#8A99A8]">
             App har phone ki size par khud auto-fix aur real slider se auto-learn karta hai. Agar kisi phone par line thodi upar-neeche ho, to green line ko haath se drag karke SAVE kar sakte hain.
           </p>
         </div>
         <span
           className={`font-mono-tabular rounded-lg px-3 py-1 text-xs font-semibold ${
             hasUnsavedEdit
-              ? 'bg-[#E65100]/25 text-[#FFB74D]'
+              ? 'bg-[#D97706]/25 text-[#F59E0B]'
               : zone.manual
                 ? 'bg-[#1976D2]/25 text-[#64B5F6]'
-                : 'bg-[#2E7D32]/25 text-[#5AD278]'
+                : 'bg-[#059669]/25 text-[#34D399]'
           }`}
         >
           {hasUnsavedEdit
@@ -192,8 +192,8 @@ export const SwipeZoneView: React.FC<SwipeZoneViewProps> = ({
             onClick={() => handleSelectPreset(preset)}
             className={`min-h-[40px] rounded-xl px-3.5 py-2 text-xs font-semibold transition-colors ${
               selectedPreset.id === preset.id
-                ? 'bg-[#5E35B1] text-white'
-                : 'bg-[#1E1E1E] text-[#B0BEC5] hover:bg-[#2A2A2A] hover:text-white'
+                ? 'bg-[#F59E0B] text-[#0A0D10]'
+                : 'bg-[#141A21] text-[#CBD5E1] hover:bg-[#1B232C] hover:text-white'
             }`}
           >
             {preset.label}
@@ -211,7 +211,7 @@ export const SwipeZoneView: React.FC<SwipeZoneViewProps> = ({
             onPointerUp={handlePointerUp}
             onPointerCancel={handlePointerUp}
             style={{ aspectRatio: `${selectedPreset.w} / ${selectedPreset.h}` }}
-            className="relative mx-auto max-h-[560px] w-full max-w-[330px] cursor-ns-resize touch-none select-none overflow-hidden rounded-3xl border border-white/15 bg-[#191C22] shadow-xl"
+            className="relative mx-auto max-h-[560px] w-full max-w-[330px] cursor-ns-resize touch-none select-none overflow-hidden rounded-3xl border border-[#2E3B4A] bg-[#191C22] shadow-xl"
           >
             {/* Simulated Porter Popup anchored at top */}
             <div className="pointer-events-none m-3 mt-5 rounded-3xl bg-white p-3.5 text-[#1E293B] shadow-lg">
@@ -243,7 +243,7 @@ export const SwipeZoneView: React.FC<SwipeZoneViewProps> = ({
               {/* Blue Accept Pill Slider */}
               <div
                 className={`relative mt-3 flex h-11 items-center justify-center rounded-full transition-colors ${
-                  sliderDemoAccepted ? 'bg-[#43A047]' : 'bg-[#0066FF]'
+                  sliderDemoAccepted ? 'bg-[#10B981]' : 'bg-[#0066FF]'
                 }`}
               >
                 <div className="absolute left-1.5 flex h-8 w-8 items-center justify-center rounded-full bg-white text-xs font-bold text-[#0066FF]">
@@ -309,43 +309,43 @@ export const SwipeZoneView: React.FC<SwipeZoneViewProps> = ({
               />
             )}
           </div>
-          <p className="mt-2.5 text-center text-xs text-[#9E9E9E]">
+          <p className="mt-2.5 text-center text-xs text-[#8A99A8]">
             Tip: Green line ya dono gol handles ko drag karke exact slider ke upar rakhein
           </p>
         </div>
 
         {/* Calibration Controls */}
-        <div className="flex flex-col justify-between rounded-2xl border border-white/10 bg-[#1E1E1E] p-5 lg:col-span-5">
+        <div className="flex flex-col justify-between rounded-2xl border border-[#25303C] bg-[#141A21] p-5 lg:col-span-5">
           <div>
             <h2 className="font-display text-base font-bold text-white">
               Auto + Manual Calibration
             </h2>
-            <p className="mt-1 text-xs text-[#9E9E9E]">
+            <p className="mt-1 text-xs text-[#8A99A8]">
               Har company ke chhote, bade, patle ya wide phone par kaam karta hai. Android app me Swipe Zone button dabane par live screen ke upar draggable editor khulta hai.
             </p>
 
-            <div className="mt-4 space-y-2.5 border-y border-white/10 py-4 text-sm">
+            <div className="mt-4 space-y-2.5 border-y border-[#25303C] py-4 text-sm">
               <div className="flex items-center justify-between">
-                <span className="text-[#9E9E9E]">Phone Profile</span>
+                <span className="text-[#8A99A8]">Phone Profile</span>
                 <span className="font-mono-tabular font-semibold text-white">
                   {selectedPreset.desc}
                 </span>
               </div>
               <div className="flex items-center justify-between">
-                <span className="text-[#9E9E9E]">Start X (Thumb »)</span>
+                <span className="text-[#8A99A8]">Start X (Thumb »)</span>
                 <span className="font-mono-tabular font-semibold text-white">
                   {zone.startX.toFixed(1)}%
                 </span>
               </div>
               <div className="flex items-center justify-between">
-                <span className="text-[#9E9E9E]">End X</span>
+                <span className="text-[#8A99A8]">End X</span>
                 <span className="font-mono-tabular font-semibold text-white">
                   {zone.endX.toFixed(1)}%
                 </span>
               </div>
               <div className="flex items-center justify-between">
-                <span className="text-[#9E9E9E]">Vertical Y</span>
-                <span className="font-mono-tabular font-semibold text-[#5AD278]">
+                <span className="text-[#8A99A8]">Vertical Y</span>
+                <span className="font-mono-tabular font-semibold text-[#34D399]">
                   {zone.y.toFixed(1)}% ({zone.manual ? 'Manual' : 'Auto'})
                 </span>
               </div>
@@ -356,14 +356,14 @@ export const SwipeZoneView: React.FC<SwipeZoneViewProps> = ({
               <button
                 type="button"
                 onClick={() => handleNudgeY(-0.5)}
-                className="min-h-[40px] rounded-xl bg-[#2A2A2A] px-3 py-2 text-xs font-bold text-white hover:bg-[#363636]"
+                className="min-h-[40px] rounded-xl bg-[#1B232C] px-3 py-2 text-xs font-bold text-white hover:bg-[#25303C]"
               >
                 ▲ Thoda Upar
               </button>
               <button
                 type="button"
                 onClick={() => handleNudgeY(0.5)}
-                className="min-h-[40px] rounded-xl bg-[#2A2A2A] px-3 py-2 text-xs font-bold text-white hover:bg-[#363636]"
+                className="min-h-[40px] rounded-xl bg-[#1B232C] px-3 py-2 text-xs font-bold text-white hover:bg-[#25303C]"
               >
                 ▼ Thoda Neeche
               </button>
@@ -374,14 +374,14 @@ export const SwipeZoneView: React.FC<SwipeZoneViewProps> = ({
             <button
               type="button"
               onClick={handleSaveManual}
-              className="min-h-[44px] rounded-xl bg-[#2E7D32] px-3 py-2.5 text-xs font-bold text-white hover:bg-[#1B5E20]"
+              className="min-h-[44px] rounded-xl bg-[#059669] px-3 py-2.5 text-xs font-bold text-white hover:bg-[#0E2D22]"
             >
               SAVE MANUAL ✅
             </button>
             <button
               type="button"
               onClick={handleAutoFix}
-              className="min-h-[44px] rounded-xl bg-[#5E35B1] px-3 py-2.5 text-xs font-bold text-white hover:bg-[#512DA8]"
+              className="min-h-[44px] rounded-xl bg-[#F59E0B] px-3 py-2.5 text-xs font-bold text-[#0A0D10] hover:bg-[#D97706]"
             >
               AUTO-FIX
             </button>
@@ -395,7 +395,7 @@ export const SwipeZoneView: React.FC<SwipeZoneViewProps> = ({
             <button
               type="button"
               onClick={onClose}
-              className="col-span-2 min-h-[44px] rounded-xl border border-white/15 bg-transparent px-3 py-2.5 text-xs font-bold text-[#B0BEC5] hover:bg-white/5 hover:text-white"
+              className="col-span-2 min-h-[44px] rounded-xl border border-[#2E3B4A] bg-transparent px-3 py-2.5 text-xs font-bold text-[#CBD5E1] hover:bg-white/5 hover:text-white"
             >
               Wapas Dashboard
             </button>

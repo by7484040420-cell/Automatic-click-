@@ -15,7 +15,7 @@ export const DebugOverlayBar: React.FC<DebugOverlayBarProps> = ({
   if (!visible) return null;
 
   return (
-    <div className="border-b border-[#00FF6A]/25 bg-black/90 px-4 py-2 text-xs text-[#00FF6A]">
+    <div className="border-b border-[#F59E0B]/30 bg-[#0F1419] px-4 py-2 text-xs text-[#F59E0B]">
       <div className="mx-auto flex max-w-6xl items-center justify-between gap-3">
         <p className="font-mono-tabular truncate">
           {message || 'Service connected. Waiting for live order scan...'}
@@ -24,7 +24,7 @@ export const DebugOverlayBar: React.FC<DebugOverlayBarProps> = ({
           type="button"
           onClick={onClose}
           aria-label="Hide debug overlay"
-          className="flex h-7 w-7 shrink-0 items-center justify-center rounded text-[#00FF6A]/80 hover:bg-white/10 hover:text-[#00FF6A]"
+          className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-[#F59E0B]/80 hover:bg-[#1B232C] hover:text-[#F59E0B]"
         >
           <X className="h-3.5 w-3.5" />
         </button>

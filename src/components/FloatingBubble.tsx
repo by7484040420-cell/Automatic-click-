@@ -79,20 +79,20 @@ export const FloatingBubble: React.FC<FloatingBubbleProps> = ({
   if (!visible) return null;
 
   let label = isPaused ? 'AUTO\nOFF' : 'AUTO\nON';
-  let bg = isPaused ? '#616161' : '#43A047';
+  let bg = isPaused ? '#25303C' : '#10B981';
 
   if (watcherStatus === 'ORDER FOUND') {
     label = 'ORDER\nDETECTED';
-    bg = '#FF9800';
+    bg = '#F59E0B';
   } else if (watcherStatus === 'ORDER UTHA RAHA') {
     label = 'ORDER\nUTH RAHA';
-    bg = '#00C853';
+    bg = '#10B981';
   } else if (watcherStatus === 'ORDER REJECTED') {
     label = 'ORDER\nREJECTED';
-    bg = '#C62828';
+    bg = '#EF4444';
   } else if (watcherStatus === 'OFF') {
     label = 'AUTO\nOFF';
-    bg = '#616161';
+    bg = '#3B4958';
   }
 
   return (
@@ -131,8 +131,9 @@ export const FloatingBubble: React.FC<FloatingBubbleProps> = ({
         left: `${pos.x}px`,
         top: `${pos.y}px`,
         backgroundColor: bg,
+        color: isPaused || watcherStatus === 'ORDER REJECTED' || watcherStatus === 'OFF' ? '#FFFFFF' : '#0A0D10',
       }}
-      className="fixed z-50 flex h-[64px] w-[88px] touch-none cursor-grab select-none items-center justify-center rounded-xl border border-white/25 text-center text-[11px] font-bold leading-tight whitespace-pre-line text-white opacity-85 shadow-lg active:cursor-grabbing"
+      className="fixed z-50 flex h-[64px] w-[88px] touch-none cursor-grab select-none items-center justify-center rounded-xl border border-[#F59E0B]/40 text-center text-[11px] font-bold leading-tight whitespace-pre-line text-[#0A0D10] opacity-95 shadow-lg active:cursor-grabbing"
     >
       {label}
     </div>

@@ -187,22 +187,22 @@ class FloatingBubbleService : Service() {
             when (status) {
                 "ORDER FOUND" -> {
                     text = "ORDER\nDETECTED"
-                    setBackgroundColor(Color.parseColor("#FF9800"))
+                    setBackgroundColor(Color.parseColor("#F59E0B"))
                 }
 
                 "ORDER UTHA RAHA" -> {
                     text = "ORDER\nUTH RAHA"
-                    setBackgroundColor(Color.parseColor("#00C853"))
+                    setBackgroundColor(Color.parseColor("#10B981"))
                 }
 
                 "ORDER REJECTED" -> {
                     text = "ORDER\nREJECTED"
-                    setBackgroundColor(Color.parseColor("#C62828"))
+                    setBackgroundColor(Color.parseColor("#EF4444"))
                 }
 
                 "OFF" -> {
                     text = "AUTO\nOFF"
-                    setBackgroundColor(Color.parseColor("#9E9E9E"))
+                    setBackgroundColor(Color.parseColor("#25303C"))
                 }
 
                 else -> {
@@ -213,9 +213,9 @@ class FloatingBubbleService : Service() {
                     }
                     setBackgroundColor(
                         if (AreaPrefs.isPaused(this@FloatingBubbleService))
-                            Color.parseColor("#9E9E9E")
+                            Color.parseColor("#25303C")
                         else
-                            Color.parseColor("#43A047")
+                            Color.parseColor("#10B981")
                     )
                 }
             }

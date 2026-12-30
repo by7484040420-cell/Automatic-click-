@@ -84,14 +84,14 @@ export const PermissionSetupView: React.FC<PermissionSetupViewProps> = ({
       <div className="mb-6 flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="font-display text-2xl font-bold text-white">Permission Setup</h1>
-          <p className="mt-1 text-sm text-[#9E9E9E]">
+          <p className="mt-1 text-sm text-[#8A99A8]">
             Har permission/service ka status yahan manage karein.
           </p>
         </div>
         <button
           type="button"
           onClick={runSetupWizard}
-          className="min-h-[42px] rounded-xl bg-[#43A047] px-4 py-2 text-xs font-bold text-white hover:bg-[#388E3C]"
+          className="min-h-[42px] rounded-xl bg-[#10B981] px-4 py-2 text-xs font-bold text-[#0A0D10] hover:bg-[#059669]"
         >
           Auto Setup Chalayein
         </button>
@@ -100,8 +100,8 @@ export const PermissionSetupView: React.FC<PermissionSetupViewProps> = ({
       <div
         className={`mb-5 rounded-xl border p-4 text-sm ${
           allReady
-            ? 'border-[#43A047]/45 bg-[#1B3320] text-[#81C784]'
-            : 'border-[#FFB74D]/40 bg-[#1E1E1E] text-[#FFB74D]'
+            ? 'border-[#10B981]/45 bg-[#1B3320] text-[#34D399]'
+            : 'border-[#F59E0B]/40 bg-[#141A21] text-[#F59E0B]'
         }`}
       >
         {allReady
@@ -110,14 +110,14 @@ export const PermissionSetupView: React.FC<PermissionSetupViewProps> = ({
       </div>
 
       {wizardStep !== null && (
-        <div className="mb-5 rounded-xl border border-[#FFB74D]/40 bg-[#1E1E1E] p-4 text-sm text-[#FFB74D]">
+        <div className="mb-5 rounded-xl border border-[#F59E0B]/40 bg-[#141A21] p-4 text-sm text-[#F59E0B]">
           Setup Step {wizardStep + 1} of 5 — Neeche di gayi setting ko ON karein, phir dobara &ldquo;Auto Setup Chalayein&rdquo; dabayein.
         </div>
       )}
 
       <div className="space-y-4">
         {/* 1. Accessibility */}
-        <div className="rounded-xl border border-white/10 bg-[#1E1E1E] p-4">
+        <div className="rounded-xl border border-[#25303C] bg-[#141A21] p-4">
           <p className="text-sm font-medium text-white">
             {permissions.accessibility
               ? '✅ Accessibility Service: ON'
@@ -126,7 +126,7 @@ export const PermissionSetupView: React.FC<PermissionSetupViewProps> = ({
           <button
             type="button"
             onClick={() => togglePerm('accessibility')}
-            className="mt-3 min-h-[44px] w-full rounded-lg bg-[#2A2A2A] px-4 py-2.5 text-sm font-semibold text-white hover:bg-[#363636]"
+            className="mt-3 min-h-[44px] w-full rounded-lg bg-[#1B232C] px-4 py-2.5 text-sm font-semibold text-white hover:bg-[#25303C]"
           >
             {permissions.accessibility
               ? 'Accessibility Service OFF Karein'
@@ -135,7 +135,7 @@ export const PermissionSetupView: React.FC<PermissionSetupViewProps> = ({
         </div>
 
         {/* 2. Overlay */}
-        <div className="rounded-xl border border-white/10 bg-[#1E1E1E] p-4">
+        <div className="rounded-xl border border-[#25303C] bg-[#141A21] p-4">
           <p className="text-sm font-medium text-white">
             {permissions.overlay
               ? '✅ Display over other apps: Allowed'
@@ -144,7 +144,7 @@ export const PermissionSetupView: React.FC<PermissionSetupViewProps> = ({
           <button
             type="button"
             onClick={() => togglePerm('overlay')}
-            className="mt-3 min-h-[44px] w-full rounded-lg bg-[#2A2A2A] px-4 py-2.5 text-sm font-semibold text-white hover:bg-[#363636]"
+            className="mt-3 min-h-[44px] w-full rounded-lg bg-[#1B232C] px-4 py-2.5 text-sm font-semibold text-white hover:bg-[#25303C]"
           >
             {permissions.overlay
               ? 'Overlay Permission Revoke Karein'
@@ -153,7 +153,7 @@ export const PermissionSetupView: React.FC<PermissionSetupViewProps> = ({
         </div>
 
         {/* 3. Notification */}
-        <div className="rounded-xl border border-white/10 bg-[#1E1E1E] p-4">
+        <div className="rounded-xl border border-[#25303C] bg-[#141A21] p-4">
           <p className="text-sm font-medium text-white">
             {permissions.notification
               ? '✅ Notifications: Allowed'
@@ -162,7 +162,7 @@ export const PermissionSetupView: React.FC<PermissionSetupViewProps> = ({
           <button
             type="button"
             onClick={handleNotificationRequest}
-            className="mt-3 min-h-[44px] w-full rounded-lg bg-[#2A2A2A] px-4 py-2.5 text-sm font-semibold text-white hover:bg-[#363636]"
+            className="mt-3 min-h-[44px] w-full rounded-lg bg-[#1B232C] px-4 py-2.5 text-sm font-semibold text-white hover:bg-[#25303C]"
           >
             {permissions.notification
               ? 'Notification Permission OFF Karein'
@@ -171,7 +171,7 @@ export const PermissionSetupView: React.FC<PermissionSetupViewProps> = ({
         </div>
 
         {/* 4. Battery & OEM Autostart (SetupWizard / DeviceAutoStartHelper) */}
-        <div className="rounded-xl border border-white/10 bg-[#1E1E1E] p-4">
+        <div className="rounded-xl border border-[#25303C] bg-[#141A21] p-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <p className="text-sm font-medium text-white">
               {permissions.battery && permissions.autostart
@@ -184,7 +184,7 @@ export const PermissionSetupView: React.FC<PermissionSetupViewProps> = ({
                 onUpdatePermissions({ ...permissions, manufacturer: e.target.value })
               }
               aria-label="Phone brand"
-              className="h-9 rounded-lg border border-white/15 bg-[#2A2A2A] px-2.5 text-xs text-white focus:outline-none"
+              className="h-9 rounded-lg border border-[#2E3B4A] bg-[#1B232C] px-2.5 text-xs text-white focus:outline-none"
             >
               {Object.keys(OEM_AUTOSTART_GUIDES).map((oem) => (
                 <option key={oem} value={oem}>
@@ -193,19 +193,19 @@ export const PermissionSetupView: React.FC<PermissionSetupViewProps> = ({
               ))}
             </select>
           </div>
-          <p className="mt-2 text-xs text-[#B0BEC5]">{oemGuide}</p>
+          <p className="mt-2 text-xs text-[#CBD5E1]">{oemGuide}</p>
           <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2">
             <button
               type="button"
               onClick={() => togglePerm('battery')}
-              className="min-h-[42px] rounded-lg bg-[#2A2A2A] px-3 py-2 text-xs font-semibold text-white hover:bg-[#363636]"
+              className="min-h-[42px] rounded-lg bg-[#1B232C] px-3 py-2 text-xs font-semibold text-white hover:bg-[#25303C]"
             >
               {permissions.battery ? '✅ Battery: Unrestricted' : 'Battery Exemption Allow Karein'}
             </button>
             <button
               type="button"
               onClick={() => togglePerm('autostart')}
-              className="min-h-[42px] rounded-lg bg-[#2A2A2A] px-3 py-2 text-xs font-semibold text-white hover:bg-[#363636]"
+              className="min-h-[42px] rounded-lg bg-[#1B232C] px-3 py-2 text-xs font-semibold text-white hover:bg-[#25303C]"
             >
               {permissions.autostart ? '✅ Autostart: ON' : 'Autostart / Background ON Karein'}
             </button>
@@ -216,7 +216,7 @@ export const PermissionSetupView: React.FC<PermissionSetupViewProps> = ({
       <button
         type="button"
         onClick={onDone}
-        className="mt-6 min-h-[48px] w-full rounded-xl bg-[#43A047] px-6 py-3 text-sm font-bold tracking-wide text-white hover:bg-[#388E3C]"
+        className="mt-6 min-h-[48px] w-full rounded-xl bg-[#10B981] px-6 py-3 text-sm font-bold tracking-wide text-[#0A0D10] hover:bg-[#059669]"
       >
         DONE / WAPAS JAYEIN
       </button>

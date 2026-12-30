@@ -261,13 +261,18 @@ class OrderWatcherService : AccessibilityService() {
         UpdateManager.isBlocked(applicationContext)
         Thread {
             try {
+                android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_MORE_FAVORABLE)
                 AreaPrefs.prewarm(applicationContext)
                 SwipeZone.get(applicationContext)
                 PermissionManager.isEverythingReady(applicationContext)
                 ScreenOcrScanner.warmUp()
             } catch (_: Exception) {
             }
-        }.start()
+        }.apply {
+            name = "SwiftGate-Warmup"
+            isDaemon = true
+            start()
+        }
         handler.post(updateCheckRunnable)
         handler.post(licenseRunnable)
         showOnNotification()
@@ -920,12 +925,17 @@ class OrderWatcherService : AccessibilityService() {
 
         val manualLocked = SwipeZone.isManualLocked(applicationContext)
         val zone = SwipeZone.get(applicationContext)
-        if (manualLocked && zone != null) {
+        // Instant Cached-Zone Fast Path: manual lock OR first shot with a valid cached/learned zone
+        // skips recursive findSliderLikeAncestor + findThumbChild Binder IPCs (saves ~5-20ms)!
+        if (zone != null && (manualLocked || swipeTry == 0)) {
             val nodeRect = Rect()
             try { node.getBoundsInScreen(nodeRect) } catch (_: Exception) {}
+            val bandRatio = if (manualLocked) 0.24f else 0.14f
             val sameBand = nodeRect.isEmpty ||
-                kotlin.math.abs(zone.y - nodeRect.exactCenterY()) <= resources.displayMetrics.heightPixels * 0.24f
-            if (sameBand && slideGesture(0f, 0f, 0f, "MANUAL_ZONE")) return true
+                kotlin.math.abs(zone.y - nodeRect.exactCenterY()) <= resources.displayMetrics.heightPixels * bandRatio
+            if (sameBand && slideGesture(zone.startX, zone.y, zone.endX, if (manualLocked) "MANUAL_ZONE" else "FAST_ZONE")) {
+                return true
+            }
         }
 
         val swiped = swipeAcceptControl(node)

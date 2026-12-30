@@ -6,7 +6,7 @@
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:orientation="vertical"
-    android:background="#121212">
+    android:background="#0A0D10">
 
     <ScrollView
         android:layout_width="match_parent"
@@ -33,7 +33,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:text="Location-based Auto-Accept"
-            android:textColor="#9E9E9E"
+            android:textColor="#8A99A8"
             android:textSize="13sp"
             android:paddingBottom="20dp" />
 
@@ -69,7 +69,7 @@
             android:visibility="gone"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:textColor="#FFB74D"
+            android:textColor="#F59E0B"
             android:textSize="14sp"
             android:paddingBottom="12dp" />
 
@@ -77,9 +77,9 @@
             android:id="@+id/statusRules"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:textColor="#B0BEC5"
+            android:textColor="#CBD5E1"
             android:textSize="13sp"
-            android:background="#1E1E1E"
+            android:background="@drawable/bg_card"
             android:padding="12dp" />
 
         <!-- ON/OFF | LOCATION | SWIPE ZONE : teeno ek hi line me -->
@@ -100,7 +100,7 @@
                 android:paddingLeft="2dp"
                 android:paddingRight="2dp"
                 android:maxLines="2"
-                android:backgroundTint="#43A047"
+                android:backgroundTint="#10B981"
                 android:textColor="#FFFFFF"
                 android:textStyle="bold"
                 android:textSize="13sp"
@@ -144,8 +144,8 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="12dp"
-            android:backgroundTint="#E65100"
-            android:textColor="#FFFFFF"
+            android:backgroundTint="#F59E0B"
+            android:textColor="#0A0D10"
             android:textStyle="bold"
             android:text="Sabhi Settings ON Karein (Setup Baaki Hai)" />
 
@@ -162,8 +162,8 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="20dp"
-            android:backgroundTint="#1D3324"
-            android:textColor="#81C784"
+            android:backgroundTint="#141A21"
+            android:textColor="#F59E0B"
             android:text="WhatsApp Help / Support (8383872065)" />
 
     </LinearLayout>

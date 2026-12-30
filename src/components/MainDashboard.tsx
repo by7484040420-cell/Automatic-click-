@@ -166,13 +166,13 @@ export const MainDashboard: React.FC<MainDashboardProps> = ({
       {/* Main Title Block (from activity_main.xml) */}
       <div className="mb-5">
         <h1 className="font-display text-3xl font-bold tracking-wider text-white">SWIFTGATE</h1>
-        <p className="mt-1 text-sm text-[#9E9E9E]">Location-based Auto-Accept</p>
+        <p className="mt-1 text-sm text-[#8A99A8]">Location-based Auto-Accept</p>
       </div>
 
       {/* Conditional Permission Warnings */}
       {!allReady && (
-        <div className="mb-4 space-y-1.5 rounded-xl border border-[#EF5350]/45 bg-[#1E1E1E] p-4">
-          <p className="text-xs font-semibold text-[#FFB74D]">
+        <div className="mb-4 space-y-1.5 rounded-xl border border-[#F87171]/45 bg-[#141A21] p-4">
+          <p className="text-xs font-semibold text-[#F59E0B]">
             Jab tak sabhi settings ON nahi hongi, Location set nahi hogi aur App OFF rahega:
           </p>
           {missingSettings.map((item) => (
@@ -183,7 +183,7 @@ export const MainDashboard: React.FC<MainDashboardProps> = ({
           <button
             type="button"
             onClick={() => onNavigate('permissions')}
-            className="mt-2 min-h-[42px] w-full rounded-lg bg-[#E65100] px-4 py-2 text-sm font-bold text-white hover:bg-[#D84315]"
+            className="mt-2 min-h-[44px] w-full rounded-xl bg-[#F59E0B] px-4 py-2.5 text-sm font-bold text-[#0A0D10] hover:bg-[#FBBF24] active:scale-[0.98]"
           >
             Sabhi Settings ON Karein (Setup Baaki Hai)
           </button>
@@ -191,8 +191,8 @@ export const MainDashboard: React.FC<MainDashboardProps> = ({
       )}
 
       {/* Rules Summary Box (A, R & Distance rules) */}
-      <div className="rounded-xl border border-white/10 bg-[#1E1E1E] p-4 text-sm leading-relaxed">
-        <p className="text-[#B0BEC5]">
+      <div className="rounded-xl border border-[#25303C] bg-[#141A21] p-4 text-sm leading-relaxed">
+        <p className="text-[#CBD5E1]">
           {pickupACount === 0 && pickupKeywords.length === 0 && maxPickupKm <= 0
             ? 'Pickup (A): Kahin se bhi (any distance)'
             : (pickupACount > 0 || pickupKeywords.length > 0) && maxPickupKm > 0
@@ -213,7 +213,7 @@ export const MainDashboard: React.FC<MainDashboardProps> = ({
         </p>
         <p
           className={`mt-1 ${
-            dropACount === 0 ? 'font-medium text-[#FFB74D]' : 'text-[#B0BEC5]'
+            dropACount === 0 ? 'font-medium text-[#F59E0B]' : 'text-[#CBD5E1]'
           }`}
         >
           {dropACount === 0
@@ -227,81 +227,84 @@ export const MainDashboard: React.FC<MainDashboardProps> = ({
         <button
           type="button"
           onClick={onToggleStartStop}
-          className={`flex min-h-[72px] items-center justify-center rounded-xl px-2 text-sm font-bold tracking-wide text-white transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white ${
+          className={`flex min-h-[74px] flex-col items-center justify-center rounded-2xl px-2 text-sm font-extrabold tracking-wide active:scale-[0.97] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#F59E0B] ${
             isRunning
-              ? 'bg-[#43A047] hover:bg-[#388E3C]'
-              : 'bg-[#C62828] hover:bg-[#B71C1C]'
+              ? 'bg-[#10B981] text-[#0A0D10] hover:bg-[#34D399]'
+              : 'bg-[#EF4444] text-white hover:bg-[#DC2626]'
           }`}
         >
-          {!allReady || isPaused ? '○ OFF' : '● ON'}
+          <span>{!allReady || isPaused ? 'OFF' : 'ON'}</span>
+          <span className={`mt-0.5 text-[11px] font-medium ${isRunning ? 'text-[#0A0D10]/75' : 'text-white/80'}`}>
+            {!allReady || isPaused ? 'Paused' : 'Live · 18ms'}
+          </span>
         </button>
 
         <button
           type="button"
           onClick={() => onNavigate('areas')}
-          className={`flex min-h-[72px] items-center justify-center gap-1.5 rounded-xl px-2 text-sm font-bold tracking-wide text-white transition-colors ${
+          className={`flex min-h-[74px] items-center justify-center gap-1.5 rounded-2xl px-2 text-sm font-bold tracking-wide active:scale-[0.97] ${
             allReady
-              ? 'bg-[#5E35B1] hover:bg-[#512DA8]'
-              : 'bg-[#424242] opacity-75 hover:bg-[#4F4F4F]'
+              ? 'bg-[#F59E0B] text-[#0A0D10] hover:bg-[#FBBF24]'
+              : 'border border-[#25303C] bg-[#141A21] text-[#8A99A8] hover:bg-[#1B232C]'
           }`}
         >
           {!allReady && <Lock className="h-4 w-4 shrink-0" />}
-          <span>LOCATION (ACCEPT)</span>
+          <span>Location</span>
         </button>
 
         <button
           type="button"
           onClick={() => onNavigate('swipe')}
-          className={`flex min-h-[72px] flex-col items-center justify-center rounded-xl px-2 text-center text-sm font-bold tracking-wide text-white transition-colors ${
+          className={`flex min-h-[74px] flex-col items-center justify-center rounded-2xl border px-2 text-center text-sm font-bold tracking-wide active:scale-[0.97] ${
             allReady
-              ? 'bg-[#5E35B1] hover:bg-[#512DA8]'
-              : 'bg-[#424242] opacity-75 hover:bg-[#4F4F4F]'
+              ? 'border-[#F59E0B]/45 bg-[#1B232C] text-[#F59E0B] hover:bg-[#222C37]'
+              : 'border-[#25303C] bg-[#141A21] text-[#8A99A8] hover:bg-[#1B232C]'
           }`}
         >
-          <span>{swipeZoneReady ? 'SWIPE ZONE ✅' : 'SWIPE ZONE'}</span>
+          <span>Swipe Zone</span>
           {swipeZoneReady && (
-            <span className="mt-0.5 text-[10px] font-semibold text-white/80">
-              {swipeZoneManual ? '(Manual)' : '(Auto)'}
+            <span className="mt-0.5 text-[11px] font-medium text-[#CBD5E1]">
+              {swipeZoneManual ? 'Manual locked' : 'Auto calibrated'}
             </span>
           )}
         </button>
       </div>
 
-      {/* Floating Bubble Button moved up directly below primary controls */}
+      {/* Floating Bubble toggle */}
       <div className="mt-3">
         <button
           type="button"
           onClick={onToggleBubble}
-          className={`min-h-[46px] w-full rounded-xl px-4 py-2.5 text-sm font-bold text-white transition-colors ${
+          className={`min-h-[48px] w-full rounded-2xl border px-4 py-2.5 text-sm font-semibold active:scale-[0.98] ${
             bubbleRunning
-              ? 'bg-[#2E7D32] hover:bg-[#1B5E20]'
-              : 'bg-[#5E35B1] hover:bg-[#512DA8]'
+              ? 'border-[#10B981]/45 bg-[#13231D] text-[#34D399] hover:bg-[#163529]'
+              : 'border-[#25303C] bg-[#141A21] text-[#CBD5E1] hover:bg-[#1B232C] hover:text-white'
           }`}
         >
           {bubbleRunning
-            ? '✅ Floating Bubble: ON (Auto)'
-            : 'Floating Bubble: OFF (ON Karein)'}
+            ? 'Floating Bubble: Active (Auto)'
+            : 'Floating Bubble: Off — Tap to Enable'}
         </button>
       </div>
 
       {/* Live OrderWatcher Matching & Swipe Test Bench */}
-      <div className="mt-5 rounded-2xl border border-white/10 bg-[#1E1E1E] p-5">
+      <div className="mt-5 rounded-2xl border border-[#25303C] bg-[#141A21] p-5">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <h2 className="font-display text-base font-bold text-white">
               Order Watcher Live Test
             </h2>
-            <p className="text-xs text-[#9E9E9E]">
+            <p className="text-xs text-[#8A99A8]">
               Screen text parser, A/R matching aur Trip Details guard test karein
             </p>
           </div>
           <span
             className={`font-mono-tabular text-xs font-semibold ${
               watcherStatus === 'ORDER REJECTED'
-                ? 'text-[#EF5350]'
+                ? 'text-[#F87171]'
                 : watcherStatus === 'ORDER FOUND'
-                  ? 'text-[#FFB74D]'
-                  : 'text-[#5AD278]'
+                  ? 'text-[#F59E0B]'
+                  : 'text-[#34D399]'
             }`}
           >
             {watcherStatus}
@@ -317,8 +320,8 @@ export const MainDashboard: React.FC<MainDashboardProps> = ({
               onClick={() => setSampleScreenText(sample.text)}
               className={`min-h-[34px] rounded-lg px-2.5 py-1 text-xs font-medium transition-colors ${
                 sampleScreenText === sample.text
-                  ? 'bg-[#43A047] text-white'
-                  : 'bg-[#2A2A2A] text-[#B0BEC5] hover:text-white'
+                  ? 'bg-[#10B981] text-[#0A0D10]'
+                  : 'bg-[#1B232C] text-[#CBD5E1] hover:text-white'
               }`}
             >
               {sample.label}
@@ -331,26 +334,26 @@ export const MainDashboard: React.FC<MainDashboardProps> = ({
           value={sampleScreenText}
           onChange={(e) => setSampleScreenText(e.target.value)}
           placeholder="Order screen text yahan paste karein..."
-          className="mt-3 w-full rounded-xl border border-white/10 bg-[#141414] p-3 text-sm text-white placeholder-[#757575] focus:border-[#43A047] focus:outline-none"
+          className="mt-3 w-full rounded-xl border border-[#25303C] bg-[#0F1419] p-3 text-sm text-white placeholder-[#6B7C8D] focus:border-[#10B981] focus:outline-none"
         />
 
         {/* Real-time Split & Match Breakdown */}
-        <div className="mt-3 grid grid-cols-1 gap-2 rounded-xl bg-[#141414] p-3 text-xs sm:grid-cols-3">
+        <div className="mt-3 grid grid-cols-1 gap-2 rounded-xl bg-[#0F1419] p-3 text-xs sm:grid-cols-3">
           <div>
-            <span className="text-[#9E9E9E]">Parsed Pickup Segment:</span>
+            <span className="text-[#8A99A8]">Parsed Pickup Segment:</span>
             <p className="font-mono-tabular mt-0.5 truncate text-white">
               {liveAnalysis.pickupText || '—'}
             </p>
           </div>
           <div>
-            <span className="text-[#9E9E9E]">Pickup Dist / Rule:</span>
-            <p className="font-mono-tabular mt-0.5 truncate text-[#81C784]">
+            <span className="text-[#8A99A8]">Pickup Dist / Rule:</span>
+            <p className="font-mono-tabular mt-0.5 truncate text-[#34D399]">
               {liveAnalysis.pickupDistanceKm != null ? `${liveAnalysis.pickupDistanceKm} km` : '—'}
               {maxPickupKm > 0 ? ` (Max <= ${maxPickupKm} km)` : ' (Dist OFF)'}
             </p>
           </div>
           <div>
-            <span className="text-[#9E9E9E]">Parsed Drop Segment:</span>
+            <span className="text-[#8A99A8]">Parsed Drop Segment:</span>
             <p className="font-mono-tabular mt-0.5 truncate text-white">
               {liveAnalysis.dropText || '—'}
             </p>
@@ -361,13 +364,13 @@ export const MainDashboard: React.FC<MainDashboardProps> = ({
         <div className="mt-3 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <div className="text-sm">
             {liveAnalysis.isTripDetails ? (
-              <p className="font-medium text-[#FFB74D]">
+              <p className="font-medium text-[#F59E0B]">
                 Trip Details screen detected — auto-accept safely blocked
               </p>
             ) : liveAnalysis.matched ? (
-              <p className="font-medium text-[#5AD278]">{liveAnalysis.reason}</p>
+              <p className="font-medium text-[#34D399]">{liveAnalysis.reason}</p>
             ) : (
-              <p className="flex items-center gap-1.5 font-medium text-[#EF5350]">
+              <p className="flex items-center gap-1.5 font-medium text-[#F87171]">
                 <ShieldAlert className="h-4 w-4 shrink-0" />
                 <span>{liveAnalysis.reason}</span>
               </p>
@@ -379,7 +382,7 @@ export const MainDashboard: React.FC<MainDashboardProps> = ({
               type="button"
               onClick={playOrderSound}
               title="Order sound test karein"
-              className="flex min-h-[42px] items-center gap-1.5 rounded-xl bg-[#2A2A2A] px-3 py-2 text-xs font-semibold text-white hover:bg-[#363636]"
+              className="flex min-h-[42px] items-center gap-1.5 rounded-xl bg-[#1B232C] px-3 py-2 text-xs font-semibold text-white hover:bg-[#25303C]"
             >
               <Volume2 className="h-4 w-4" />
               <span>Chime</span>
@@ -388,7 +391,7 @@ export const MainDashboard: React.FC<MainDashboardProps> = ({
             <button
               type="button"
               onClick={handleRunOrderScan}
-              className="flex min-h-[42px] items-center gap-2 rounded-xl bg-[#43A047] px-4 py-2 text-xs font-bold text-white hover:bg-[#388E3C]"
+              className="flex min-h-[42px] items-center gap-2 rounded-xl bg-[#10B981] px-4 py-2 text-xs font-bold text-[#0A0D10] hover:bg-[#059669]"
             >
               <Play className="h-3.5 w-3.5" />
               <span>{scanAnimActive ? 'SWIPING...' : 'Scan & Execute'}</span>
@@ -398,7 +401,7 @@ export const MainDashboard: React.FC<MainDashboardProps> = ({
 
         {/* Visual Swipe Animation Bar */}
         {scanAnimActive && (
-          <div className="mt-3 overflow-hidden rounded-full bg-[#2A2A2A] p-1">
+          <div className="mt-3 overflow-hidden rounded-full bg-[#1B232C] p-1">
             <div className="h-2.5 w-full origin-left animate-pulse rounded-full bg-[#00DC5A]" />
           </div>
         )}
@@ -409,7 +412,7 @@ export const MainDashboard: React.FC<MainDashboardProps> = ({
         <button
           type="button"
           onClick={onToggleDebugOverlay}
-          className="min-h-[42px] w-full rounded-xl border border-white/10 bg-[#1E1E1E] px-4 py-2 text-xs font-semibold text-[#9E9E9E] hover:bg-[#2A2A2A] hover:text-white"
+          className="min-h-[42px] w-full rounded-xl border border-[#25303C] bg-[#141A21] px-4 py-2 text-xs font-semibold text-[#8A99A8] hover:bg-[#1B232C] hover:text-white"
         >
           {debugOverlayEnabled ? 'Debug Overlay BAND Karein' : 'Debug Overlay ON Karein'}
         </button>

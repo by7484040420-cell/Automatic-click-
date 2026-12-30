@@ -2,7 +2,7 @@
 <ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="#121212"
+    android:background="#0A0D10"
     android:fillViewport="true">
 
 <LinearLayout
@@ -25,9 +25,9 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:text="Jab tak sabhi settings ON nahi hongi, tab tak Location set nahi hogi aur App OFF rahega."
-        android:textColor="#FFB74D"
+        android:textColor="#F59E0B"
         android:textSize="13sp"
-        android:background="#1E1E1E"
+        android:background="@drawable/bg_card"
         android:padding="12dp" />
 
     <Button
@@ -35,8 +35,8 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_marginTop="12dp"
-        android:backgroundTint="#43A047"
-        android:textColor="#FFFFFF"
+        android:backgroundTint="#F59E0B"
+        android:textColor="#0A0D10"
         android:textStyle="bold"
         android:text="Auto Setup Chalayein (Ek-Ek Karke)" />
 
@@ -111,7 +111,7 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:text="Phone Brand Autostart / Background (Xiaomi/Vivo/Oppo/etc.):"
-        android:textColor="#9E9E9E"
+        android:textColor="#8A99A8"
         android:textSize="12sp"
         android:paddingBottom="4dp" />
     <Button
