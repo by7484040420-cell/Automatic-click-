@@ -264,6 +264,28 @@ export async function pollPaymentOrderStatus(orderId: string): Promise<PaymentPo
   return data;
 }
 
+export function subscribePaymentOrderEvents(
+  orderId: string,
+  onUpdate: (status: PaymentPollStatus) => void
+): () => void {
+  if (typeof EventSource === 'undefined') return () => {};
+  const es = new EventSource(`/api/payments/orders/${encodeURIComponent(orderId)}/stream`);
+  es.onmessage = (event) => {
+    try {
+      const payload = JSON.parse(event.data) as PaymentPollStatus;
+      onUpdate(payload);
+      if (payload.status !== 'PENDING') {
+        es.close();
+      }
+    } catch {
+      // Ignore malformed heartbeat frames
+    }
+  };
+  return () => {
+    es.close();
+  };
+}
+
 export async function getAdminAuthState(token: string | null): Promise<{
   authenticated: boolean;
   viaEnv: boolean;

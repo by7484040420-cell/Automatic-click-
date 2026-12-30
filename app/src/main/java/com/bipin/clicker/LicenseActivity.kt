@@ -17,7 +17,7 @@ import androidx.appcompat.app.AppCompatActivity
 /**
  * WhatsApp Code Approval Screen:
  * - Rider apna Device Code copy karke WhatsApp par (8383872065) bhejta hai
- * - Owner approval dene ke baad "Approval Check Karein" ya har 5 sec me auto-open
+ * - Owner approval dene ke baad "Approval Check Karein" ya har 1 sec me instant auto-open
  */
 class LicenseActivity : AppCompatActivity() {
 
@@ -27,7 +27,7 @@ class LicenseActivity : AppCompatActivity() {
     private val poll = object : Runnable {
         override fun run() {
             doCheck()
-            handler.postDelayed(this, 5000L)
+            handler.postDelayed(this, 1000L)
         }
     }
 

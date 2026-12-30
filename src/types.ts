@@ -108,6 +108,7 @@ export interface PublicPlansInfo {
   businessUpiVpa: string;
   businessUpiConfigured: boolean;
   razorpayEnabled: boolean;
+  paytmBusinessEnabled: boolean;
   merchantWebhookConfigured: boolean;
   instantAutoApproveReady: boolean;
   plans: SubscriptionPlan[];
@@ -119,7 +120,7 @@ export interface PaymentOrderData {
   deviceId: string;
   plan: SubscriptionPlan;
   amountInr: number;
-  mode: 'razorpay' | 'business_upi';
+  mode: 'razorpay' | 'paytm_business' | 'business_upi';
   upiUri: string;
   qrDataUrl: string;
   razorpayQrImageUrl: string;
@@ -226,6 +227,8 @@ export interface AdminDashboardData {
   integrations: {
     razorpayConfigured: boolean;
     razorpayWebhookConfigured: boolean;
+    paytmBusinessEnabled: boolean;
+    paytmMidConfigured: boolean;
     merchantWebhookEnvConfigured: boolean;
     merchantWebhookKeySet: boolean;
     githubTokenConfigured: boolean;

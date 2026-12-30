@@ -950,6 +950,63 @@ export const LicenseUpdateView: React.FC<LicenseUpdateViewProps> = ({
               {/* TAB 3: MANUAL CODE APPROVAL */}
               {ownerTab === 'approvals' && (
                 <div className="space-y-4">
+                  <div className="space-y-2 rounded-xl border border-[#25303C] bg-[#0F1419] p-3.5 text-xs">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <p className="font-bold text-white">Instant Auto-Approve Engine (0.85s Check + Live Push)</p>
+                        <p className="mt-0.5 text-[11px] text-[#8A99A8]">
+                          Koi bhi ek active method payment aate hi turant license unlock kar deta hai.
+                        </p>
+                      </div>
+                      <span
+                        className={`rounded-md border px-2 py-0.5 text-[11px] font-bold ${
+                          adminDash.integrations.razorpayConfigured ||
+                          adminDash.integrations.paytmBusinessEnabled ||
+                          adminDash.integrations.merchantWebhookEnvConfigured ||
+                          adminDash.integrations.merchantWebhookKeySet
+                            ? 'border-[#10B981]/40 bg-[#10B981]/15 text-[#34D399]'
+                            : 'border-[#F59E0B]/40 bg-[#F59E0B]/15 text-[#FBBF24]'
+                        }`}
+                      >
+                        {adminDash.integrations.razorpayConfigured ||
+                        adminDash.integrations.paytmBusinessEnabled ||
+                        adminDash.integrations.merchantWebhookEnvConfigured ||
+                        adminDash.integrations.merchantWebhookKeySet
+                          ? 'READY'
+                          : 'SETUP NEEDED'}
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-1 gap-1.5 border-t border-[#25303C] pt-2.5 text-[11px] sm:grid-cols-3">
+                      <div className="flex items-center justify-between rounded-lg bg-[#141A21] px-2.5 py-1.5">
+                        <span className="text-[#CBD5E1]">Paytm MID</span>
+                        <span className={adminDash.integrations.paytmBusinessEnabled ? 'font-bold text-[#34D399]' : 'font-semibold text-[#8A99A8]'}>
+                          {adminDash.integrations.paytmBusinessEnabled ? 'LIVE' : 'OFF'}
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between rounded-lg bg-[#141A21] px-2.5 py-1.5">
+                        <span className="text-[#CBD5E1]">SMS/Webhook</span>
+                        <span
+                          className={
+                            adminDash.integrations.merchantWebhookEnvConfigured ||
+                            adminDash.integrations.merchantWebhookKeySet
+                              ? 'font-bold text-[#34D399]'
+                              : 'font-semibold text-[#8A99A8]'
+                          }
+                        >
+                          {adminDash.integrations.merchantWebhookEnvConfigured ||
+                          adminDash.integrations.merchantWebhookKeySet
+                            ? 'LIVE'
+                            : 'OFF'}
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between rounded-lg bg-[#141A21] px-2.5 py-1.5">
+                        <span className="text-[#CBD5E1]">Razorpay</span>
+                        <span className={adminDash.integrations.razorpayConfigured ? 'font-bold text-[#34D399]' : 'font-semibold text-[#8A99A8]'}>
+                          {adminDash.integrations.razorpayConfigured ? 'LIVE' : 'OFF'}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
                   <form onSubmit={handleGrantDeviceAdmin} className="space-y-3">
                     <p className="text-xs text-[#CBD5E1]">
                       WhatsApp par aaya hua rider ka Device Code yahan daalein aur time select karke Approve karein:

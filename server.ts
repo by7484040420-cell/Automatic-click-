@@ -44,7 +44,7 @@ export interface PaymentOrder {
   amountInr: number;
   amountPaise: number;
   upiUri: string;
-  mode: 'razorpay' | 'business_upi';
+  mode: 'razorpay' | 'paytm_business' | 'business_upi';
   razorpayQrId?: string;
   razorpayQrImageUrl?: string;
   status: 'PENDING' | 'PAID' | 'EXPIRED';
@@ -384,19 +384,27 @@ async function createRazorpayUpiQr(
   };
 }
 
+const RAZORPAY_POLL_MIN_INTERVAL_MS = 850;
+const RAZORPAY_TIMEOUT_MS = 4000;
+const razorpayInFlightOrders = new Set<string>();
+
 async function pollRazorpayQrPaid(order: PaymentOrder): Promise<void> {
   if (order.status !== 'PENDING' || !order.razorpayQrId) return;
+  if (razorpayInFlightOrders.has(order.orderId)) return;
   const now = Date.now();
-  if (order.lastGatewayCheckAt && now - order.lastGatewayCheckAt < 1200) return;
+  if (order.lastGatewayCheckAt && now - order.lastGatewayCheckAt < RAZORPAY_POLL_MIN_INTERVAL_MS) return;
   order.lastGatewayCheckAt = now;
 
   const creds = getRazorpayCreds();
   if (!creds) return;
   const auth = Buffer.from(`${creds.keyId}:${creds.keySecret}`, 'utf8').toString('base64');
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), RAZORPAY_TIMEOUT_MS);
+  razorpayInFlightOrders.add(order.orderId);
   try {
     const resp = await fetch(
       `https://api.razorpay.com/v1/payments/qr_codes/${encodeURIComponent(order.razorpayQrId)}/payments?count=5`,
-      { headers: { Authorization: `Basic ${auth}` } }
+      { headers: { Authorization: `Basic ${auth}` }, redirect: 'error', signal: controller.signal }
     );
     if (!resp.ok) return;
     const data = (await resp.json()) as {
@@ -416,6 +424,96 @@ async function pollRazorpayQrPaid(order: PaymentOrder): Promise<void> {
     }
   } catch {
     // Transient network glitch; next poll will retry
+  } finally {
+    clearTimeout(timeout);
+    razorpayInFlightOrders.delete(order.orderId);
+  }
+}
+
+// ---------- Paytm for Business Auto-Check (mynkdev-21/upi-gateway style) ----------
+
+const PAYTM_MID_RE = /^[A-Za-z0-9_-]{6,40}$/;
+const PAYTM_TXN_ID_RE = /^[A-Za-z0-9_-]{4,64}$/;
+const PAYTM_STATUS_URL = 'https://securegw.paytm.in/merchant-status/getTxnStatus';
+const PAYTM_POLL_MIN_INTERVAL_MS = 850;
+const PAYTM_TIMEOUT_MS = 4000;
+const paytmLastPollByOrder = new Map<string, number>();
+const paytmInFlightOrders = new Set<string>();
+
+function getPaytmBusinessConfig(): { enabled: boolean; mid: string } | null {
+  const flagRaw = (process.env.GATEWAY_ENABLE_PAYTM_BUSINESS || '').trim().toLowerCase();
+  if (flagRaw === 'false' || flagRaw === '0' || flagRaw === 'off') {
+    return null;
+  }
+  const mid = (process.env.PAYTM_MID || '').trim();
+  if (!mid || !PAYTM_MID_RE.test(mid)) {
+    return null;
+  }
+  return { enabled: true, mid };
+}
+
+async function pollPaytmBusinessPaid(order: PaymentOrder): Promise<void> {
+  if (order.status !== 'PENDING') return;
+  if (order.mode !== 'paytm_business' && order.mode !== 'business_upi') return;
+  if (paytmInFlightOrders.has(order.orderId)) return;
+
+  const cfg = getPaytmBusinessConfig();
+  if (!cfg) return;
+
+  const now = Date.now();
+  if (now > order.expiresAt) return;
+
+  const lastChecked = Math.max(order.lastGatewayCheckAt || 0, paytmLastPollByOrder.get(order.orderId) || 0);
+  if (now - lastChecked < PAYTM_POLL_MIN_INTERVAL_MS) return;
+
+  order.lastGatewayCheckAt = now;
+  paytmLastPollByOrder.set(order.orderId, now);
+  if (paytmLastPollByOrder.size > 500) {
+    for (const [k, ts] of paytmLastPollByOrder) {
+      if (now - ts > 20 * 60 * 1000) paytmLastPollByOrder.delete(k);
+    }
+  }
+
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), PAYTM_TIMEOUT_MS);
+  paytmInFlightOrders.add(order.orderId);
+  try {
+    const jsonData = JSON.stringify({ MID: cfg.mid, ORDERID: order.orderId });
+    const url = `${PAYTM_STATUS_URL}?JsonData=${encodeURIComponent(jsonData)}`;
+    const resp = await fetch(url, {
+      method: 'GET',
+      headers: { Accept: 'application/json' },
+      redirect: 'error',
+      signal: controller.signal,
+    });
+    if (!resp.ok) return;
+
+    const data = (await resp.json()) as Record<string, unknown>;
+    if (!data || typeof data !== 'object') return;
+
+    const status = String(data.STATUS || '').trim().toUpperCase();
+    const respCode = String(data.RESPCODE || '').trim();
+    const returnedOrderId = String(data.ORDERID || '').trim().toUpperCase();
+    const returnedMid = String(data.MID || '').trim();
+    const paidAmount = Number(data.TXNAMOUNT);
+    const rawUtr = String(data.BANKTXNID || data.TXNID || '').trim().toUpperCase();
+
+    if (status !== 'TXN_SUCCESS' || respCode !== '01') return;
+    if (returnedOrderId !== order.orderId) return;
+    if (returnedMid && returnedMid !== cfg.mid) return;
+    if (!Number.isFinite(paidAmount) || paidAmount <= 0) return;
+    if (Math.abs(paidAmount - order.amountInr) > 0.01) return;
+    if (!PAYTM_TXN_ID_RE.test(rawUtr)) return;
+
+    if (store.usedUtrs[rawUtr] && store.usedUtrs[rawUtr] !== order.orderId) return;
+
+    await approveOrderPayment(order, rawUtr, 'paytm_business_poll');
+    paytmLastPollByOrder.delete(order.orderId);
+  } catch {
+    // Transient network/timeout error; next poll will retry
+  } finally {
+    clearTimeout(timeout);
+    paytmInFlightOrders.delete(order.orderId);
   }
 }
 
@@ -560,6 +658,40 @@ async function syncUpdateTxtToGitHub(ctrl: AppControlConfig): Promise<{ ok: bool
   }
 }
 
+type OrderEventListener = (payload: Record<string, unknown>) => void;
+const orderEventListeners = new Map<string, Set<OrderEventListener>>();
+
+function buildOrderStatusPayload(order: PaymentOrder, now: number): Record<string, unknown> {
+  const lic = store.licenses[order.deviceId];
+  return {
+    orderId: order.orderId,
+    deviceId: order.deviceId,
+    planName: order.planName,
+    amountInr: order.amountInr,
+    status: order.status,
+    utr: order.utr || '',
+    paidAt: order.paidAt || 0,
+    expiresAt: order.expiresAt,
+    licenseActive: Boolean(lic && (lic.isUnlimited || lic.expiryMs > now)),
+    licenseExpiryMs: lic?.expiryMs || 0,
+    isUnlimited: Boolean(lic?.isUnlimited),
+    serverTimeMs: now,
+  };
+}
+
+function emitOrderEvent(order: PaymentOrder): void {
+  const listeners = orderEventListeners.get(order.orderId);
+  if (!listeners || listeners.size === 0) return;
+  const payload = buildOrderStatusPayload(order, Date.now());
+  for (const fn of listeners) {
+    try {
+      fn(payload);
+    } catch {
+      // Listener cleanup handled on disconnect
+    }
+  }
+}
+
 async function approveOrderPayment(order: PaymentOrder, utr: string, verifiedBy: string): Promise<LicenseRecord> {
   if (order.status === 'PAID') {
     const existing = store.licenses[order.deviceId];
@@ -599,6 +731,7 @@ async function approveOrderPayment(order: PaymentOrder, utr: string, verifiedBy:
   };
   store.licenses[order.deviceId] = license;
   saveStore();
+  emitOrderEvent(order);
 
   void syncDeviceToGitHub(order.deviceId, newExpiryMs, order.planName);
   return license;
@@ -732,10 +865,12 @@ async function startServer(): Promise<void> {
 
   app.get('/api/health', (_req: Request, res: Response) => {
     const rzp = Boolean(getRazorpayCreds());
+    const paytmBiz = Boolean(getPaytmBusinessConfig());
     const vpa = Boolean(store.config.businessUpiVpa);
     res.json({
       ok: true,
       razorpayEnabled: rzp,
+      paytmBusinessEnabled: paytmBiz,
       businessUpiConfigured: vpa,
       serverTimeMs: Date.now(),
     });
@@ -743,6 +878,7 @@ async function startServer(): Promise<void> {
 
   app.get('/api/public/plans', (_req: Request, res: Response) => {
     const rzp = Boolean(getRazorpayCreds());
+    const paytmBiz = Boolean(getPaytmBusinessConfig());
     const vpa = store.config.businessUpiVpa.trim();
     const webhookConfigured = Boolean((process.env.MERCHANT_WEBHOOK_SECRET || '').trim() || store.webhookSecretHash);
     res.json({
@@ -750,8 +886,9 @@ async function startServer(): Promise<void> {
       businessUpiVpa: vpa,
       businessUpiConfigured: Boolean(vpa),
       razorpayEnabled: rzp,
+      paytmBusinessEnabled: paytmBiz,
       merchantWebhookConfigured: webhookConfigured,
-      instantAutoApproveReady: rzp || webhookConfigured,
+      instantAutoApproveReady: rzp || paytmBiz || webhookConfigured,
       plans: store.plans,
       serverTimeMs: Date.now(),
     });
@@ -937,6 +1074,7 @@ async function startServer(): Promise<void> {
     }
 
     const rzpCreds = getRazorpayCreds();
+    const paytmBiz = getPaytmBusinessConfig();
     const vpa = store.config.businessUpiVpa.trim();
     if (!rzpCreds && !vpa) {
       res.status(400).json({
@@ -956,6 +1094,11 @@ async function startServer(): Promise<void> {
     const basePaise = Math.round(plan.priceInr * 100);
     const finalPaise = rzpCreds ? basePaise : allocateUniqueOrderPaise(basePaise, now);
     const finalAmountInr = Number((finalPaise / 100).toFixed(2));
+    const orderMode: PaymentOrder['mode'] = rzpCreds
+      ? 'razorpay'
+      : paytmBiz
+        ? 'paytm_business'
+        : 'business_upi';
     const order: PaymentOrder = {
       orderId,
       deviceId,
@@ -965,7 +1108,7 @@ async function startServer(): Promise<void> {
       amountInr: finalAmountInr,
       amountPaise: finalPaise,
       upiUri: vpa ? buildUpiUri(vpa, store.config.businessName, finalAmountInr, orderId, `SwiftGate ${plan.name} ${deviceId}`) : '',
-      mode: rzpCreds ? 'razorpay' : 'business_upi',
+      mode: orderMode,
       status: 'PENDING',
       createdAt: now,
       expiresAt,
@@ -1068,23 +1211,78 @@ async function startServer(): Promise<void> {
       saveStore();
     } else if (order.status === 'PENDING' && order.razorpayQrId) {
       await pollRazorpayQrPaid(order);
+    } else if (order.status === 'PENDING' && (order.mode === 'paytm_business' || order.mode === 'business_upi')) {
+      await pollPaytmBusinessPaid(order);
     }
 
-    const lic = store.licenses[order.deviceId];
-    res.json({
-      orderId: order.orderId,
-      deviceId: order.deviceId,
-      planName: order.planName,
-      amountInr: order.amountInr,
-      status: order.status,
-      utr: order.utr || '',
-      paidAt: order.paidAt || 0,
-      expiresAt: order.expiresAt,
-      licenseActive: Boolean(lic && (lic.isUnlimited || lic.expiryMs > now)),
-      licenseExpiryMs: lic?.expiryMs || 0,
-      isUnlimited: Boolean(lic?.isUnlimited),
-      serverTimeMs: now,
-    });
+    res.json(buildOrderStatusPayload(order, now));
+  });
+
+  // Real-time Server-Sent Events stream for instant (<50ms) payment approval push
+  app.get('/api/payments/orders/:orderId/stream', (req: Request, res: Response) => {
+    const orderId = String(req.params.orderId || '').trim().toUpperCase();
+    if (!ORDER_ID_RE.test(orderId)) {
+      res.status(400).json({ error: 'Invalid order ID' });
+      return;
+    }
+    const order = store.orders[orderId];
+    if (!order) {
+      res.status(404).json({ error: 'Order not found' });
+      return;
+    }
+
+    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
+    res.flushHeaders?.();
+
+    const writeEvent = (payload: Record<string, unknown>) => {
+      res.write(`data: ${JSON.stringify(payload)}\n\n`);
+    };
+
+    const now = Date.now();
+    if (order.status === 'PENDING' && now > order.expiresAt) {
+      order.status = 'EXPIRED';
+      saveStore();
+    }
+    writeEvent(buildOrderStatusPayload(order, now));
+
+    if (order.status !== 'PENDING') {
+      res.end();
+      return;
+    }
+
+    let listeners = orderEventListeners.get(orderId);
+    if (!listeners) {
+      listeners = new Set();
+      orderEventListeners.set(orderId, listeners);
+    }
+
+    const onUpdate: OrderEventListener = (payload) => {
+      writeEvent(payload);
+      if (payload.status !== 'PENDING') {
+        cleanup();
+        res.end();
+      }
+    };
+
+    const keepAlive = setInterval(() => {
+      res.write(': ping\n\n');
+    }, 15000);
+    keepAlive.unref?.();
+
+    const cleanup = () => {
+      clearInterval(keepAlive);
+      const set = orderEventListeners.get(orderId);
+      if (set) {
+        set.delete(onUpdate);
+        if (set.size === 0) orderEventListeners.delete(orderId);
+      }
+    };
+
+    listeners.add(onUpdate);
+    req.on('close', cleanup);
   });
 
   // Zero-fee Business Account Notification / SMS Auto-Forwarder Webhook (1-second instant approval)
@@ -1104,8 +1302,9 @@ async function startServer(): Promise<void> {
     const rawText = typeof body.text === 'string' ? body.text : '';
     if (
       rawText &&
-      /\b(?:paid\s+to|sent\s+to|debited|failed|declined|payment\s+request|requested\s+money)\b/i.test(rawText) &&
-      !/\b(?:received|credited|paid\s+you|added\s+to)\b/i.test(rawText)
+      (/\b(?:otp|verification\s+code|one\s+time\s+password|do\s+not\s+share)\b/i.test(rawText) ||
+        (/\b(?:paid\s+to|sent\s+to|debited|failed|declined|payment\s+request|requested\s+money)\b/i.test(rawText) &&
+          !/\b(?:received|credited|paid\s+you|added\s+to)\b/i.test(rawText)))
     ) {
       res.status(200).json({ ok: true, ignored: true, reason: 'Non-credit notification ignored' });
       return;
@@ -1139,12 +1338,28 @@ async function startServer(): Promise<void> {
       utr = um ? um[1] : '';
     }
     if (utr && store.usedUtrs[utr]) {
-      res.status(409).json({ error: 'UTR already processed', orderId: store.usedUtrs[utr] });
+      const existingOrderId = store.usedUtrs[utr];
+      if (!orderId || orderId === existingOrderId) {
+        res.status(200).json({ ok: true, duplicate: true, orderId: existingOrderId });
+        return;
+      }
+      res.status(409).json({ error: 'UTR already processed on another order', orderId: existingOrderId });
       return;
     }
 
     const now = Date.now();
     let targetOrder: PaymentOrder | undefined = orderId ? store.orders[orderId] : undefined;
+    if (targetOrder && targetOrder.status === 'PAID') {
+      const existingLic = store.licenses[targetOrder.deviceId];
+      res.status(200).json({
+        ok: true,
+        alreadyPaid: true,
+        orderId: targetOrder.orderId,
+        deviceId: targetOrder.deviceId,
+        expiryMs: existingLic?.expiryMs || 0,
+      });
+      return;
+    }
 
     // Fallback: match unique PENDING order by exact INR amount inside active 15-min window
     if (!targetOrder && amountNum > 0) {
@@ -1333,6 +1548,8 @@ async function startServer(): Promise<void> {
       integrations: {
         razorpayConfigured: Boolean(getRazorpayCreds()),
         razorpayWebhookConfigured: Boolean((process.env.RAZORPAY_WEBHOOK_SECRET || '').trim()),
+        paytmBusinessEnabled: Boolean(getPaytmBusinessConfig()),
+        paytmMidConfigured: Boolean((process.env.PAYTM_MID || '').trim()),
         merchantWebhookEnvConfigured: Boolean((process.env.MERCHANT_WEBHOOK_SECRET || '').trim()),
         merchantWebhookKeySet: Boolean(store.webhookSecretHash),
         githubTokenConfigured: Boolean((process.env.GITHUB_LICENSE_TOKEN || '').trim()),
@@ -1658,6 +1875,27 @@ async function startServer(): Promise<void> {
       res.sendFile(path.resolve(distDir, 'index.html'));
     });
   }
+
+  const pendingWatcher = setInterval(() => {
+    const now = Date.now();
+    let expiredAny = false;
+    for (const order of Object.values(store.orders)) {
+      if (order.status !== 'PENDING') continue;
+      if (now > order.expiresAt) {
+        order.status = 'EXPIRED';
+        expiredAny = true;
+        emitOrderEvent(order);
+        continue;
+      }
+      if (order.razorpayQrId) {
+        void pollRazorpayQrPaid(order);
+      } else if (order.mode === 'paytm_business' || order.mode === 'business_upi') {
+        void pollPaytmBusinessPaid(order);
+      }
+    }
+    if (expiredAny) saveStore();
+  }, 850);
+  pendingWatcher.unref?.();
 
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`SwiftGate server listening on http://0.0.0.0:${PORT}`);
