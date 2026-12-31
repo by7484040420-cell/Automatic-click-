@@ -37,8 +37,8 @@ class OrderWatcherService : AccessibilityService() {
         private const val FAST_RETRY_WINDOW_MS = 1100L
         private const val RISE_WATCH_MS = 2L
         // Lightweight live watchdog (12ms idle / 4ms turbo) — events still wake up in 0ms!
-        private const val ACTIVE_WATCH_IDLE_MS = 12L
-        private const val ACTIVE_WATCH_TURBO_MS = 4L
+        private const val ACTIVE_WATCH_IDLE_MS = 8L
+        private const val ACTIVE_WATCH_TURBO_MS = 3L
         private const val CLICK_COOLDOWN_MS = 0L
         private const val SAME_ORDER_RETRY_COOLDOWN_MS = 0L
         // Keep OS takeScreenshot quota FRESH on home screen so when an order event arrives,
@@ -66,9 +66,9 @@ class OrderWatcherService : AccessibilityService() {
         private val SKIP_TAIL_RE = Regex("\\|\\s*skip(?:\\s*x)?\\b", RegexOption.IGNORE_CASE)
         private val OCR_COUNTDOWN_RE = Regex("\\bin\\s*\\d{1,2}\\s*s\\b", RegexOption.IGNORE_CASE)
 
-        private const val VERIFY_INTERVAL_MS = 4L
+        private const val VERIFY_INTERVAL_MS = 3L
         private const val VERIFY_MAX_ATTEMPTS = 18
-        private const val VERIFY_AFTER_DONE_MS = 4L
+        private const val VERIFY_AFTER_DONE_MS = 2L
 
         private const val UPDATE_POLL_INTERVAL_MS = 10_000L
         private const val HEARTBEAT_INTERVAL_MS = 60_000L
@@ -210,6 +210,23 @@ class OrderWatcherService : AccessibilityService() {
     private var ocrNoSupportShown = false
     @Volatile private var slideInFlightUntil = 0L
     @Volatile private var lastSwipeDurationMs = SWIPE_MS
+    private val firstShotSwipeMs: Long by lazy {
+        val hz = try {
+            val wm = getSystemService(android.content.Context.WINDOW_SERVICE) as? android.view.WindowManager
+            @Suppress("DEPRECATION")
+            val r = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                display?.refreshRate ?: wm?.defaultDisplay?.refreshRate ?: 60f
+            } else {
+                wm?.defaultDisplay?.refreshRate ?: 60f
+            }
+            r
+        } catch (_: Exception) { 60f }
+        when {
+            hz >= 110f -> 16L
+            hz >= 80f -> 20L
+            else -> 26L
+        }
+    }
     @Volatile private var lastStatusCached = ""
     private var lastReportMsg = ""
     private var lastReportAt = 0L
@@ -817,7 +834,18 @@ class OrderWatcherService : AccessibilityService() {
             rawLower.contains("auto accept") ||
             rawLower.contains("auto-accept") ||
             rawLower.contains("accepted") ||
-            rawLower.contains("missed")
+            rawLower.contains("missed") ||
+            rawLower.contains("skip") ||
+            rawLower.contains("go offline") ||
+            rawLower.contains("go online") ||
+            rawLower.contains("cancel") ||
+            rawLower.contains("decline") ||
+            rawLower.contains("reject") ||
+            rawLower.contains("confirm location") ||
+            rawLower.contains("confirm pickup") ||
+            rawLower.contains("confirm drop") ||
+            rawLower.contains("terms") ||
+            rawLower.contains("privacy")
     }
 
     private fun screenHasAcceptWord(screenText: String): Boolean {
@@ -930,9 +958,18 @@ class OrderWatcherService : AccessibilityService() {
         if (zone != null && (manualLocked || swipeTry == 0)) {
             val nodeRect = Rect()
             try { node.getBoundsInScreen(nodeRect) } catch (_: Exception) {}
-            val bandRatio = if (manualLocked) 0.24f else 0.14f
-            val sameBand = nodeRect.isEmpty ||
-                kotlin.math.abs(zone.y - nodeRect.exactCenterY()) <= resources.displayMetrics.heightPixels * bandRatio
+            val screenH = resources.displayMetrics.heightPixels.toFloat().coerceAtLeast(1f)
+            val sameBand = if (nodeRect.isEmpty) {
+                true
+            } else if (manualLocked) {
+                kotlin.math.abs(zone.y - nodeRect.exactCenterY()) <= screenH * 0.10f
+            } else {
+                // Tight check: cached zone must lie strictly on/inside the actual Accept bar
+                // so it never misses a variable-height card or touches "Skip X" below it.
+                val pad = 18f
+                zone.y in (nodeRect.top - pad)..(nodeRect.bottom + pad) &&
+                    kotlin.math.abs(zone.y - nodeRect.exactCenterY()) <= screenH * 0.045f
+            }
             if (sameBand && slideGesture(zone.startX, zone.y, zone.endX, if (manualLocked) "MANUAL_ZONE" else "FAST_ZONE")) {
                 return true
             }
@@ -978,8 +1015,10 @@ class OrderWatcherService : AccessibilityService() {
         }
 
         for (i in 0 until node.childCount) {
-            val child = try { node.getChild(i) } catch (_: Exception) { null }
-            if (child != null && findAndAccept(child)) return true
+            val child = try { node.getChild(i) } catch (_: Exception) { null } ?: continue
+            val hit = findAndAccept(child)
+            try { child.recycle() } catch (_: Exception) {}
+            if (hit) return true
         }
 
         return false
@@ -1523,12 +1562,12 @@ class OrderWatcherService : AccessibilityService() {
         val tag = "$src ${'A' + style}"
         val overshoot = (endX + 60f).coerceAtMost(maxX)
         val t0 = SystemClock.uptimeMillis()
-        // Ultra-fast 1st shot (18ms), then escalating 60Hz lock (28ms) / 120Hz burst (14ms) / fallback (44ms)
+        // Refresh-rate adaptive 1st shot (16ms@120Hz / 20ms@90Hz / 26ms@60Hz), then escalating retry lock
         val expectedMs = when (style) {
-            0 -> SWIPE_MS // 18ms ultra-fast 1st-shot lock
-            1 -> 28L      // solid 60Hz 2-frame lock retry
-            2 -> 14L      // fast 120Hz burst retry
-            else -> 44L   // bulletproof fallback
+            0 -> firstShotSwipeMs
+            1 -> 28L
+            2 -> 38L
+            else -> 52L
         }
         lastSwipeDurationMs = expectedMs
         slideInFlightUntil = t0 + expectedMs
@@ -1555,8 +1594,10 @@ class OrderWatcherService : AccessibilityService() {
             }
         }
 
+        val midX = (startX + overshoot) * 0.5f
         val path = Path().apply {
             moveTo(startX, y)
+            lineTo(midX, y)
             lineTo(overshoot, y)
         }
         val gesture = GestureDescription.Builder()
