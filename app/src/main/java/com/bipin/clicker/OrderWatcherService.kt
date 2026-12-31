@@ -1382,8 +1382,8 @@ class OrderWatcherService : AccessibilityService() {
             val useManual = SwipeZone.isManualLocked(applicationContext) &&
                 zone != null &&
                 kotlin.math.abs(zone.y - acceptLine.box.exactCenterY()) <= res.bitmap.height * 0.24f
-            val sx = if (useManual && zone != null) zone.startX else (zone?.startX?.coerceIn(bmpW * 0.11f, bmpW * 0.175f) ?: (bmpW * 0.15f))
-            val ex = if (useManual && zone != null) zone.endX else (zone?.endX ?: (bmpW * 0.92f))
+            val sx = if (useManual && zone != null) zone.startX else (zone?.startX?.coerceIn(bmpW * 0.12f, bmpW * 0.18f) ?: (bmpW * 0.155f))
+            val ex = if (useManual && zone != null) zone.endX else (zone?.endX?.coerceIn(bmpW * 0.85f, bmpW * 0.96f) ?: (bmpW * 0.92f))
             val sy = if (useManual && zone != null) zone.y else acceptLine.box.exactCenterY()
             OcrSwipeAction(
                 matchedSig = matchedSig,
@@ -1503,8 +1503,8 @@ class OrderWatcherService : AccessibilityService() {
         val (wInt, hInt) = SwipeZone.getScreenDimensions(applicationContext)
         val w = wInt.toFloat()
         val zone = SwipeZone.get(applicationContext)
-        val sx = zone?.startX?.coerceIn(w * 0.11f, w * 0.175f) ?: (w * 0.15f)
-        val ex = zone?.endX ?: (w * 0.92f)
+        val sx = zone?.startX?.coerceIn(w * 0.12f, w * 0.18f) ?: (w * 0.155f)
+        val ex = zone?.endX?.coerceIn(w * 0.85f, w * 0.96f) ?: (w * 0.92f)
         val sy = if (SwipeZone.isManualLocked(applicationContext) && zone != null &&
             kotlin.math.abs(zone.y - r.exactCenterY()) <= hInt * 0.24f
         ) zone.y else r.exactCenterY()
@@ -1544,7 +1544,8 @@ class OrderWatcherService : AccessibilityService() {
 
         val thumb = findThumbChild(target, bounds)
         val hF = bounds.height().toFloat()
-        val thumbRatio = if (swipeTry % 2 == 1) 0.42f else 0.56f
+        // Exact center of the circular white ">>" thumb inside the blue Accept pill (video 00:02)
+        val thumbRatio = 0.50f
         val thumbCenterX = thumb?.centerX()?.toFloat()
             ?.coerceIn(bounds.left + hF * 0.30f, bounds.left + hF * 0.72f)
             ?: (bounds.left + hF * thumbRatio).coerceIn(
