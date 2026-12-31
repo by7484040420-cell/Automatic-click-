@@ -87,7 +87,7 @@ object PermissionManager {
     /** Hot-path check (0ms memory hit, refreshes every 1500ms) so accessibility events don't stall on 4 Binder IPCs. */
     fun isEverythingReadyFast(context: Context): Boolean {
         val now = android.os.SystemClock.uptimeMillis()
-        if (cachedReadyAtUptime > 0L && now - cachedReadyAtUptime < 10_000L) {
+        if (cachedReadyAtUptime > 0L && now - cachedReadyAtUptime < 1500L) {
             return cachedReady
         }
         return isEverythingReady(context)
