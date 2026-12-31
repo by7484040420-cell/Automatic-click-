@@ -385,6 +385,11 @@ class OrderWatcherService : AccessibilityService() {
             AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED,
             AccessibilityEvent.TYPE_VIEW_FOCUSED,
             AccessibilityEvent.TYPE_VIEW_SCROLLED -> {
+                val isCriticalEvent = evType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
+                    evType == AccessibilityEvent.TYPE_WINDOWS_CHANGED
+                if (!isCriticalEvent && (SystemClock.uptimeMillis() - lastScanAt) < 5L) {
+                    return
+                }
                 val acted = scanNow(forceImmediate = true)
                 if (acted) {
                     // Live order turant uth gaya! Pending OCR kick hata do taaki study me time waste na ho
@@ -891,7 +896,10 @@ class OrderWatcherService : AccessibilityService() {
         val roots = ArrayList<AccessibilityNodeInfo>(4)
         try {
             windows?.sortedByDescending { it.layer }?.forEach { window ->
-                if (window.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD) return@forEach
+                val wType = window.type
+                if (wType == AccessibilityWindowInfo.TYPE_INPUT_METHOD ||
+                    wType == AccessibilityWindowInfo.TYPE_SYSTEM ||
+                    wType == AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY) return@forEach
                 if (skipWindowId != -1 && window.id == skipWindowId) return@forEach
                 window.root?.let { root ->
                     if (isIgnoredPackage(root.packageName?.toString())) {
@@ -911,7 +919,10 @@ class OrderWatcherService : AccessibilityService() {
         // Top-most overlay/dialog windows ko hamesha pehle layer descending se scan karo
         try {
             windows?.sortedByDescending { it.layer }?.forEach { window ->
-                if (window.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD) return@forEach
+                val wType = window.type
+                if (wType == AccessibilityWindowInfo.TYPE_INPUT_METHOD ||
+                    wType == AccessibilityWindowInfo.TYPE_SYSTEM ||
+                    wType == AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY) return@forEach
                 window.root?.let { root ->
                     if (!isIgnoredPackage(root.packageName?.toString())) roots.add(root)
                 }
@@ -1729,10 +1740,10 @@ class OrderWatcherService : AccessibilityService() {
 
         val txt = node.text?.toString()?.takeIf { it.isNotBlank() }
         val desc = node.contentDescription?.toString()?.takeIf { it.isNotBlank() }
-        val hint = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        val hint = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && txt == null && node.isEditable) {
             node.hintText?.toString()?.takeIf { it.isNotBlank() }
         } else null
-        val pane = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+        val pane = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && txt == null && desc == null) {
             node.paneTitle?.toString()?.takeIf { it.isNotBlank() }
         } else null
 
@@ -1742,40 +1753,43 @@ class OrderWatcherService : AccessibilityService() {
         if (pane != null) textsOut.add(pane)
 
         if (txt != null || desc != null || hint != null) {
-            val combined = buildString {
-                if (txt != null) append(txt).append(' ')
-                if (desc != null) append(desc).append(' ')
-                if (hint != null) append(hint)
-            }.lowercase()
-            if (!combined.contains("pickup") && !combined.contains("drop") && !isNonOrderAcceptText(combined)) {
-                var hit = false
-                for (word in ACCEPT_WORDS) {
-                    if (combined.contains(word)) {
+            val combined = if (desc == null && hint == null && txt != null) {
+                txt.lowercase()
+            } else {
+                buildString {
+                    if (txt != null) append(txt).append(' ')
+                    if (desc != null) append(desc).append(' ')
+                    if (hint != null) append(hint)
+                }.lowercase()
+            }
+            var hit = false
+            for (word in ACCEPT_WORDS) {
+                if (combined.contains(word)) {
+                    hit = true
+                    break
+                }
+            }
+            if (!hit && combined.length <= 40) {
+                val compact = compactAlphaNum(combined)
+                for (cw in ACCEPT_WORDS_COMPACT) {
+                    if (compact.contains(cw)) {
                         hit = true
                         break
                     }
                 }
-                if (!hit) {
-                    val compact = compactAlphaNum(combined)
-                    for (cw in ACCEPT_WORDS_COMPACT) {
-                        if (compact.contains(cw)) {
-                            hit = true
-                            break
-                        }
-                    }
-                }
-                if (hit) {
-                    // Prioritize explicit countdown/action labels ("accept in", "accept order", "take order") first
-                    if (combined.contains("accept in") || combined.contains("accept order") || combined.contains("take order")) {
-                        acceptNodesOut.add(0, node)
-                    } else {
-                        acceptNodesOut.add(node)
-                    }
+            }
+            if (hit && !combined.contains("pickup") && !combined.contains("drop") && !isNonOrderAcceptText(combined)) {
+                // Prioritize explicit countdown/action labels ("accept in", "accept order", "take order") first
+                if (combined.contains("accept in") || combined.contains("accept order") || combined.contains("take order")) {
+                    acceptNodesOut.add(0, node)
+                } else {
+                    acceptNodesOut.add(node)
                 }
             }
         }
 
-        for (i in 0 until node.childCount) {
+        val count = node.childCount
+        for (i in 0 until count) {
             val child = try { node.getChild(i) } catch (_: Exception) { null }
             if (child != null) collectOrderTree(child, textsOut, acceptNodesOut)
         }
