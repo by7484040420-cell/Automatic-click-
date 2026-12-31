@@ -222,9 +222,9 @@ class OrderWatcherService : AccessibilityService() {
             r
         } catch (_: Exception) { 60f }
         when {
-            hz >= 110f -> 16L
-            hz >= 80f -> 20L
-            else -> 26L
+            hz >= 110f -> 18L
+            hz >= 80f -> 24L
+            else -> 32L
         }
     }
     @Volatile private var lastStatusCached = ""
@@ -395,6 +395,11 @@ class OrderWatcherService : AccessibilityService() {
                 ) {
                     val nowUp = SystemClock.uptimeMillis()
                     turboOcrUntil = maxOf(turboOcrUntil, nowUp + 1200L)
+                    if (evType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
+                        evType == AccessibilityEvent.TYPE_WINDOWS_CHANGED
+                    ) {
+                        startRiseWatch()
+                    }
                     if (ocrBusy && (nowUp - ocrBusySinceUptime > OCR_STUCK_TIMEOUT_MS)) {
                         ocrBusy = false
                         ocrBusySinceUptime = 0L
@@ -404,6 +409,13 @@ class OrderWatcherService : AccessibilityService() {
                         scheduleNextOcr(0L)
                     }
                 }
+            }
+            AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED -> {
+                // Early wake: kick 2ms rise-watch & turbo scan the instant an order alert/heads-up fires
+                val nowUp = SystemClock.uptimeMillis()
+                turboOcrUntil = maxOf(turboOcrUntil, nowUp + 1200L)
+                startRiseWatch()
+                scanNow(forceImmediate = true)
             }
             AccessibilityEvent.TYPE_VIEW_CLICKED -> scanNow(forceImmediate = true)
             else -> Unit
@@ -1560,14 +1572,15 @@ class OrderWatcherService : AccessibilityService() {
         }
         val y = (baseY + yOffset).coerceIn(1f, maxY)
         val tag = "$src ${'A' + style}"
-        val overshoot = (endX + 60f).coerceAtMost(maxX)
+        val effStartX = if (style == 0) startX else (startX - 5f).coerceAtLeast(1f)
+        val overshoot = (endX + 85f).coerceAtMost(maxX)
         val t0 = SystemClock.uptimeMillis()
-        // Refresh-rate adaptive 1st shot (16ms@120Hz / 20ms@90Hz / 26ms@60Hz), then escalating retry lock
+        // Refresh-rate adaptive 1st shot (18ms@120Hz / 24ms@90Hz / 32ms@60Hz) so slider feels a real drag & locks shot #1
         val expectedMs = when (style) {
             0 -> firstShotSwipeMs
-            1 -> 28L
-            2 -> 38L
-            else -> 52L
+            1 -> 38L
+            2 -> 48L
+            else -> 64L
         }
         lastSwipeDurationMs = expectedMs
         slideInFlightUntil = t0 + expectedMs
@@ -1594,10 +1607,15 @@ class OrderWatcherService : AccessibilityService() {
             }
         }
 
-        val midX = (startX + overshoot) * 0.5f
+        // Continuous thumb-drag curve (tiny natural Y micro-arc) so React Native / Compose sliders
+        // register genuine continuous ACTION_MOVE frames past touchSlop and unlock on shot #1.
+        val span = overshoot - effStartX
+        val yUp = (y - 1.5f).coerceIn(1f, maxY)
+        val yDn = (y + 1.0f).coerceIn(1f, maxY)
         val path = Path().apply {
-            moveTo(startX, y)
-            lineTo(midX, y)
+            moveTo(effStartX, y)
+            quadTo(effStartX + span * 0.14f, yUp, effStartX + span * 0.34f, y)
+            quadTo(effStartX + span * 0.62f, yDn, effStartX + span * 0.84f, y)
             lineTo(overshoot, y)
         }
         val gesture = GestureDescription.Builder()
