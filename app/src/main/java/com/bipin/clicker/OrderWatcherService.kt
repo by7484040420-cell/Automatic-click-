@@ -43,10 +43,10 @@ class OrderWatcherService : AccessibilityService() {
         private const val SAME_ORDER_RETRY_COOLDOWN_MS = 0L
         // Keep OS takeScreenshot quota FRESH on home screen so when an order event arrives,
         // burst OCR fires in 0ms WITHOUT hitting Android error 3 rate-limit cooldown!
-        private const val OCR_INTERVAL_MS = 320L
+        private const val OCR_INTERVAL_MS = 120L
         private const val OCR_TURBO_INTERVAL_MS = 0L
-        private const val OCR_RATE_LIMIT_IDLE_MS = 140L
-        private const val OCR_RATE_LIMIT_TURBO_MS = 12L
+        private const val OCR_RATE_LIMIT_IDLE_MS = 80L
+        private const val OCR_RATE_LIMIT_TURBO_MS = 10L
         // Positive match stays cached for 3.5s; negative match expires in 220ms so partial
         // animation frames NEVER block a real order from being picked up!
         private const val PREMATCH_POS_TTL_MS = 3500L
@@ -57,14 +57,16 @@ class OrderWatcherService : AccessibilityService() {
         private const val VERIFY_STUCK_TIMEOUT_MS = 3000L
         // Ek order (popup) par fast retry limit
         private const val MAX_TRIES_PER_POPUP = 20
-        // Ultra-fast 1st-shot swipe (18ms): beats every human while still delivering
-        // multiple touch samples across React Native's PanResponder!
-        private const val SWIPE_MS = 18L
+        // Strict single-shot fast swipe (no retry spam): 0ms wait -> 1 clean 20ms swipe
+        private const val SWIPE_MS = 20L
+        private const val SINGLE_SWIPE_LOCK_MS = 2800L
+        private const val PREMATCH_ARM_TTL_MS = 1500L
 
         private val COUNTDOWN_STRIP_RE = Regex("accept\\s*in\\s*\\d+\\s*s?", RegexOption.IGNORE_CASE)
         private val ACCEPT_TAIL_RE = Regex("\\|\\s*(?:accept|confirm|take\\s+order).*$", RegexOption.IGNORE_CASE)
         private val SKIP_TAIL_RE = Regex("\\|\\s*skip(?:\\s*x)?\\b", RegexOption.IGNORE_CASE)
         private val OCR_COUNTDOWN_RE = Regex("\\bin\\s*\\d{1,2}\\s*s\\b", RegexOption.IGNORE_CASE)
+        private val FARE_DIGITS_RE = Regex("₹\\s*([0-9,]+)")
 
         private const val VERIFY_INTERVAL_MS = 3L
         private const val VERIFY_MAX_ATTEMPTS = 18
@@ -190,6 +192,11 @@ class OrderWatcherService : AccessibilityService() {
     @Volatile private var turboOcrUntil = 0L
     @Volatile private var lastPreMatch: PreMatchEntry? = null
     @Volatile private var lastOcrPreMatch: PreMatchEntry? = null
+    @Volatile private var preMatchArmedUntilUptime = 0L
+    @Volatile private var preMatchArmedVersion = -1L
+    @Volatile private var lastSwipedSignature: String? = null
+    @Volatile private var lastSwipedAtUptime = 0L
+    @Volatile private var lastSwipedCoreKey: String? = null
 
     @Volatile private var verifyAttemptsLeft = 0
     @Volatile private var verifyMissStreak = 0
@@ -270,6 +277,11 @@ class OrderWatcherService : AccessibilityService() {
         lastOcrSignature = null
         lastPreMatch = null
         lastOcrPreMatch = null
+        preMatchArmedUntilUptime = 0L
+        preMatchArmedVersion = -1L
+        lastSwipedSignature = null
+        lastSwipedAtUptime = 0L
+        lastSwipedCoreKey = null
         retryRunning = false
         riseWatchRunning = false
         SwipeZone.ensureAutoCalibrated(applicationContext)
@@ -435,6 +447,25 @@ class OrderWatcherService : AccessibilityService() {
         return "${pkg.orEmpty()}:${keyBase.hashCode()}"
     }
 
+    private fun extractOrderCoreKey(screenText: String): String {
+        val digits = FARE_DIGITS_RE.find(screenText)?.groupValues?.getOrNull(1)?.replace(",", "")
+        return if (!digits.isNullOrBlank()) "fare:$digits" else ""
+    }
+
+    private fun isSingleSwipeLocked(signature: String, coreKey: String, nowUp: Long): Boolean {
+        val age = nowUp - lastSwipedAtUptime
+        if (lastSwipedAtUptime <= 0L || age >= SINGLE_SWIPE_LOCK_MS) return false
+        if (signature == lastSwipedSignature) return true
+        if (coreKey.isNotEmpty() && coreKey == lastSwipedCoreKey && age < 1800L) return true
+        return false
+    }
+
+    private fun lockSingleSwipe(signature: String, coreKey: String, nowUp: Long) {
+        lastSwipedSignature = signature
+        lastSwipedCoreKey = coreKey.ifEmpty { null }
+        lastSwipedAtUptime = nowUp
+    }
+
     private fun looksLikeOrderCardText(screenText: String): Boolean {
         val raw = screenText.lowercase()
         if (screenHasAcceptWord(raw)) return true
@@ -458,6 +489,9 @@ class OrderWatcherService : AccessibilityService() {
             // Order accept ho chuka ya trip chal rahi hai (Cash to Collect / End Trip / Drop at):
             // yahan kabhi bhi match ya tap/swipe nahi karna
             if (isTripDetailsScreen(screenText)) {
+                preMatchArmedUntilUptime = 0L
+                lastSwipedSignature = null
+                lastSwipedCoreKey = null
                 reportDebug("Ongoing trip screen - yaha touch band (order pehle hi uth chuka)")
                 return false
             }
@@ -469,10 +503,19 @@ class OrderWatcherService : AccessibilityService() {
 
             val signature = computeCardSignature(pk, screenText)
             val curVer = AreaPrefs.settingsVersion
+            val coreKey = extractOrderCoreKey(screenText)
+            val armedHit = hasAccept &&
+                preMatchArmedVersion == curVer &&
+                tNow < preMatchArmedUntilUptime &&
+                !isSingleSwipeLocked(signature, coreKey, tNow)
+
             val cached = lastPreMatch
             val cacheTtl = if (cached?.matched == true) PREMATCH_POS_TTL_MS else PREMATCH_NEG_TTL_MS
             val matched: Boolean
-            if (cached != null && cached.settingsVersion == curVer && cached.signature == signature && (tNow - cached.lastSeenUptime) < cacheTtl) {
+            if (armedHit) {
+                // Popup chhote/rising stage me hi match ho chuka tha -> 0ms seedha swipe!
+                matched = true
+            } else if (cached != null && cached.settingsVersion == curVer && cached.signature == signature && (tNow - cached.lastSeenUptime) < cacheTtl) {
                 matched = cached.matched
                 cached.lastSeenUptime = tNow
             } else {
@@ -488,9 +531,12 @@ class OrderWatcherService : AccessibilityService() {
                     stableFrames = 0
                 )
                 if (matched && !hasAccept) {
-                    // Card niche/animation me hi match ho gaya! Turant 1ms watch + turbo OCR chalao
-                    turboOcrUntil = maxOf(turboOcrUntil, tNow + 700L)
+                    // Card chhota/rising stage me hi match ho gaya! Arm 0ms trigger + turbo OCR + 2ms watch
+                    preMatchArmedUntilUptime = tNow + PREMATCH_ARM_TTL_MS
+                    preMatchArmedVersion = curVer
+                    turboOcrUntil = maxOf(turboOcrUntil, tNow + 1200L)
                     startRiseWatch()
+                    scheduleNextOcr(0L)
                     setStatus("ORDER PRE-MATCHED")
                 }
             }
@@ -506,38 +552,36 @@ class OrderWatcherService : AccessibilityService() {
 
             if (!hasAccept) return false
 
-            val now = System.currentTimeMillis()
-            if (verifyAttemptsLeft > 0 && signature == lastSignature) {
+            // STRICT SINGLE SWIPE LOCK: ek hi order popup par kabhi dubara retry swipe mat maaro
+            // (warna Porter slider reset ho kar 3-4 second lag jaate hain!)
+            if (isSingleSwipeLocked(signature, coreKey, tNow)) {
                 return true
             }
 
-            // 0ms Instant Action + 15ms Swipe: popup aate hi bina rukhe turant swipe maaro!
-            val isNewOrder = signature != lastSignature || (now - treeDoneAt > 1800L)
-            if (isNewOrder) {
-                swipeTry = 0
+            swipeTry = 0
+            val accepted = if (acceptNodes.isNotEmpty()) {
+                acceptFromNodes(acceptNodes)
+            } else {
+                findAndAccept(root)
             }
-            val sameOrderCooldownOk = isNewOrder || (now - treeDoneAt >= SAME_ORDER_RETRY_COOLDOWN_MS)
-            if (sameOrderCooldownOk && (isNewOrder || now - lastActionAt >= CLICK_COOLDOWN_MS)) {
-                val accepted = if (acceptNodes.isNotEmpty()) {
-                    acceptFromNodes(acceptNodes)
-                } else {
-                    findAndAccept(root)
-                }
-                if (accepted) {
-                    treeDoneAt = now
-                    lastSignature = signature
-                    lastActionAt = now
-                    riseWatchRunning = false
-                    turboOcrUntil = 0L
-                    handler.removeCallbacks(ocrRunnable)
-                    startVerifyRetry(lastSwipeDurationMs)
-                    setStatus("ORDER UTHA RAHA")
-                    reportDebug("ORDER UTHA RAHA - 0ms live action, ${lastSwipeDurationMs}ms swipe bheja")
-                    return true
-                } else {
-                    reportDebug("Accept control nahi mila - fast retry chal raha hai")
-                    startFastRetry()
-                }
+            if (accepted) {
+                val now = System.currentTimeMillis()
+                lockSingleSwipe(signature, coreKey, tNow)
+                preMatchArmedUntilUptime = 0L
+                treeDoneAt = now
+                lastSignature = signature
+                lastActionAt = now
+                riseWatchRunning = false
+                turboOcrUntil = 0L
+                verifyAttemptsLeft = 0
+                handler.removeCallbacks(verifyRunnable)
+                handler.removeCallbacks(ocrRunnable)
+                setStatus("ORDER SWIPED (20ms)")
+                reportDebug("SINGLE 20ms SWIPE fired (0ms wait, retry OFF)")
+                return true
+            } else {
+                reportDebug("Accept control nahi mila - fast watch chalu")
+                startFastRetry()
             }
             return false
         } catch (e: Exception) {
@@ -989,9 +1033,9 @@ class OrderWatcherService : AccessibilityService() {
             } else {
                 // Tight check: cached zone must lie strictly on/inside the actual Accept bar
                 // so it never misses a variable-height card or touches "Skip X" below it.
-                val pad = 18f
+                val pad = 32f
                 zone.y in (nodeRect.top - pad)..(nodeRect.bottom + pad) &&
-                    kotlin.math.abs(zone.y - nodeRect.exactCenterY()) <= screenH * 0.045f
+                    kotlin.math.abs(zone.y - nodeRect.exactCenterY()) <= screenH * 0.08f
             }
             if (sameBand && slideGesture(zone.startX, zone.y, zone.endX, if (manualLocked) "MANUAL_ZONE" else "FAST_ZONE")) {
                 return true
@@ -1119,6 +1163,7 @@ class OrderWatcherService : AccessibilityService() {
 
     private data class OcrSwipeAction(
         val matchedSig: String,
+        val coreKey: String,
         val startX: Float,
         val y: Float,
         val endX: Float,
@@ -1275,7 +1320,9 @@ class OrderWatcherService : AccessibilityService() {
             ) {
                 val earlySig = computeCardSignature("ocr", earlyText)
                 lastOcrPreMatch = PreMatchEntry(earlySig, true, AreaPrefs.settingsVersion, hb, hb, -1f, res.bitmap.width, 0)
-                turboOcrUntil = hb + 700L
+                preMatchArmedUntilUptime = hb + PREMATCH_ARM_TTL_MS
+                preMatchArmedVersion = AreaPrefs.settingsVersion
+                turboOcrUntil = hb + 1200L
                 return null to true
             }
             return null to false
@@ -1293,7 +1340,9 @@ class OrderWatcherService : AccessibilityService() {
             val ocrSig = computeCardSignature("ocr", cardText)
             val cached = lastOcrPreMatch
             val ocrTtl = if (cached?.matched == true) PREMATCH_POS_TTL_MS else PREMATCH_NEG_TTL_MS
-            val isMatch = if (cached != null && cached.settingsVersion == ocrVer && cached.signature == ocrSig && (hb - cached.lastSeenUptime) < ocrTtl) {
+            val isMatch = if (preMatchArmedVersion == ocrVer && hb < preMatchArmedUntilUptime) {
+                true
+            } else if (cached != null && cached.settingsVersion == ocrVer && cached.signature == ocrSig && (hb - cached.lastSeenUptime) < ocrTtl) {
                 cached.lastSeenUptime = hb
                 cached.matched
             } else {
@@ -1306,7 +1355,8 @@ class OrderWatcherService : AccessibilityService() {
                 break
             }
         }
-        val (acceptLine, _, matchedSig) = matchedCard ?: return null to false
+        val (acceptLine, matchedText, matchedSig) = matchedCard ?: return null to false
+        val coreKey = extractOrderCoreKey(matchedText)
 
         if (verifyAttemptsLeft > 0) return null to false
         val bmpW = res.bitmap.width.toFloat()
@@ -1321,6 +1371,7 @@ class OrderWatcherService : AccessibilityService() {
             SwipeZone.learnFromDetectedSlider(applicationContext, thumbX, endX, centerY)
             OcrSwipeAction(
                 matchedSig = matchedSig,
+                coreKey = coreKey,
                 startX = thumbX,
                 y = centerY,
                 endX = endX,
@@ -1336,6 +1387,7 @@ class OrderWatcherService : AccessibilityService() {
             val sy = if (useManual && zone != null) zone.y else acceptLine.box.exactCenterY()
             OcrSwipeAction(
                 matchedSig = matchedSig,
+                coreKey = coreKey,
                 startX = sx,
                 y = sy,
                 endX = ex,
@@ -1345,31 +1397,28 @@ class OrderWatcherService : AccessibilityService() {
     }
 
     private fun executePreparedOcrAction(action: OcrSwipeAction) {
-        if (verifyAttemptsLeft > 0) return
-        val nowT = System.currentTimeMillis()
-        if (action.matchedSig != lastOcrSignature || nowT - ocrLastSeenAt > 900L) {
-            lastOcrSignature = action.matchedSig
-            ocrAttempts = 0
-            swipeTry = 0
-        }
-        ocrLastSeenAt = nowT
-        if (ocrAttempts >= MAX_TRIES_PER_POPUP) {
-            ocrAttempts = 0
-        }
-        if (nowT - lastActionAt < CLICK_COOLDOWN_MS) return
-        if (SystemClock.uptimeMillis() < slideInFlightUntil) return
+        val nowUp = SystemClock.uptimeMillis()
+        if (nowUp < slideInFlightUntil) return
+        if (isSingleSwipeLocked(action.matchedSig, action.coreKey, nowUp)) return
 
-        ocrAttempts++
+        swipeTry = 0
         val ok = slideGesture(
             action.startX,
             action.y,
             action.endX,
-            "${action.label}, try $ocrAttempts"
+            "${action.label} (single 20ms)"
         )
-        lastActionAt = System.currentTimeMillis()
         if (ok) {
-            turboOcrUntil = maxOf(turboOcrUntil, SystemClock.uptimeMillis() + 600L)
-            setStatus("ORDER UTHA RAHA")
+            lockSingleSwipe(action.matchedSig, action.coreKey, nowUp)
+            preMatchArmedUntilUptime = 0L
+            lastOcrSignature = action.matchedSig
+            ocrLastSeenAt = System.currentTimeMillis()
+            lastActionAt = ocrLastSeenAt
+            riseWatchRunning = false
+            turboOcrUntil = 0L
+            verifyAttemptsLeft = 0
+            handler.removeCallbacks(verifyRunnable)
+            setStatus("ORDER SWIPED (20ms)")
         }
     }
 
@@ -1575,24 +1624,14 @@ class OrderWatcherService : AccessibilityService() {
             return false
         }
 
-        val style = swipeTry++ % 4
-        val yOffset = when (style) {
-            1 -> -5f
-            2 -> 5f
-            else -> 0f
-        }
-        val y = (baseY + yOffset).coerceIn(1f, maxY)
-        val tag = "$src ${'A' + style}"
-        val effStartX = if (style == 0) startX else (startX - 5f).coerceAtLeast(1f)
-        val overshoot = (endX + 85f).coerceAtMost(maxX)
+        swipeTry = 1
+        val y = baseY.coerceIn(1f, maxY)
+        val tag = "$src 20ms"
+        val effStartX = startX.coerceIn(1f, maxX)
+        val overshoot = (endX + 75f).coerceAtMost(maxX)
         val t0 = SystemClock.uptimeMillis()
-        // Refresh-rate adaptive 1st shot (18ms@120Hz / 24ms@90Hz / 32ms@60Hz) so slider feels a real drag & locks shot #1
-        val expectedMs = when (style) {
-            0 -> firstShotSwipeMs
-            1 -> 38L
-            2 -> 48L
-            else -> 64L
-        }
+        // Strict single 20ms straight fast swipe (no retry spam canceling Porter's slider!)
+        val expectedMs = SWIPE_MS
         lastSwipeDurationMs = expectedMs
         slideInFlightUntil = t0 + expectedMs
 
@@ -1600,33 +1639,25 @@ class OrderWatcherService : AccessibilityService() {
             slideInFlightUntil = 0L
             lastSwipeResult = "$tag ${if (ok) "DONE" else what}"
             val elapsed = SystemClock.uptimeMillis() - t0
-            if (ok && verifyAttemptsLeft > 0) {
-                // Gesture finished -> verify & retry right away instead of waiting extra swipe duration
-                handler.removeCallbacks(verifyRunnable)
-                handler.postDelayed(verifyRunnable, VERIFY_AFTER_DONE_MS)
-            }
             handler.post {
-                reportDebug("SWIPE $lastSwipeResult ${elapsed}ms\n$tag start=${startX.toInt()},${y.toInt()} end=${overshoot.toInt()} | $info0")
+                reportDebug("SWIPE $lastSwipeResult ${elapsed}ms\n$tag start=${effStartX.toInt()},${y.toInt()} end=${overshoot.toInt()} | $info0")
                 if (ok) {
                     AreaPrefs.incrementOrdersAcceptedCount(applicationContext)
                     SoundPlayer.playOrderSound(applicationContext)
                 }
             }
             if (!ok) {
-                // Gesture cancelled -> immediately allow retry on front of main queue!
-                handler.postAtFrontOfQueue { scanNow(forceImmediate = true) }
+                // Only if Android OS cancelled the gesture before Porter saw it, unlock for a clean scan
+                lastSwipedSignature = null
+                lastSwipedCoreKey = null
+                lastSwipedAtUptime = 0L
             }
         }
 
-        // Continuous thumb-drag curve (tiny natural Y micro-arc) so React Native / Compose sliders
-        // register genuine continuous ACTION_MOVE frames past touchSlop and unlock on shot #1.
-        val span = overshoot - effStartX
-        val yUp = (y - 1.5f).coerceIn(1f, maxY)
-        val yDn = (y + 1.0f).coerceIn(1f, maxY)
+        val midX = (effStartX + overshoot) * 0.5f
         val path = Path().apply {
             moveTo(effStartX, y)
-            quadTo(effStartX + span * 0.14f, yUp, effStartX + span * 0.34f, y)
-            quadTo(effStartX + span * 0.62f, yDn, effStartX + span * 0.84f, y)
+            lineTo(midX, y)
             lineTo(overshoot, y)
         }
         val gesture = GestureDescription.Builder()
