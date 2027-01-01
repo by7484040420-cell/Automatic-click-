@@ -141,11 +141,11 @@ object ScreenOcrScanner {
                             return
                         }
 
-                        // Crop status/nav bars tightly + scale down to ~440px wide for ultra-fast ML Kit OCR
+                        // Downscale to 50% for fast fallback ML Kit OCR
                         val cropTop = (bmp.height * 0.08f).toInt().coerceAtLeast(0)
                         val cropBottom = (bmp.height * 0.92f).toInt().coerceIn(cropTop + 100, bmp.height)
                         val cropH = cropBottom - cropTop
-                        val scale = if (bmp.width > 460) 440f / bmp.width.toFloat() else 1f
+                        val scale = 0.5f
                         val scaledW = (bmp.width * scale).toInt().coerceAtLeast(1)
                         val scaledH = (cropH * scale).toInt().coerceAtLeast(1)
 

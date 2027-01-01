@@ -1,5 +1,3 @@
-// ===== NAYI FILE =====
-// Yaha rakho: app/src/main/java/com/bipin/clicker/SoundPlayer.kt
 package com.bipin.clicker
 
 import android.content.Context
@@ -11,20 +9,16 @@ import android.os.Handler
 import android.os.Looper
 
 /**
- * Order uthte hi ek awaz bajti hai.
- *
- * Agar aapne res/raw me apni khud ki sound file daali hai (jaise Paytm/coin
- * jaisi "cha-ching" ki mp3), to wahi bajegi. File ka naam bilkul ye hona chahiye:
- *   res/raw/order_sound.mp3   (ya .wav / .ogg)
- * Koi file na ho to app khud ek chhota "cha-ching" jaisa 2-tone chime bana kar bajata hai,
- * isके liye koi file chahiye hi nahi.
+ * Plays a quick 2-tone chime (or optional res/raw/order_sound.*) after an order is accepted.
+ * Respects NetOffPrefs.isSoundEnabled(context) and runs off the hot dispatch path.
  */
 object SoundPlayer {
 
     private val handler = Handler(Looper.getMainLooper())
 
-    fun playOrderSound(context: Context) {
+    fun playOrderSound(context: Context, force: Boolean = false) {
         val app = context.applicationContext
+        if (!force && !NetOffPrefs.isSoundEnabled(app)) return
         handler.post {
             val resId = app.resources.getIdentifier("order_sound", "raw", app.packageName)
             if (resId != 0) {
@@ -45,31 +39,27 @@ object SoundPlayer {
                     .build()
             )
             mp.setOnCompletionListener { it.release() }
-            mp.setOnErrorListener { p, _, _ -> p.release(); true }
+            mp.setOnErrorListener { p, _, _ ->
+                p.release()
+                true
+            }
             mp.start()
-        } catch (e: Exception) {
+        } catch (_: Exception) {
             playBuiltInChime()
         }
     }
 
-    /** File na ho to ye "cha-ching" jaisa chhota do-tone chime khud bana kar bajata hai. */
     private fun playBuiltInChime() {
         try {
             val tg = ToneGenerator(AudioManager.STREAM_MUSIC, 95)
-            tg.startTone(ToneGenerator.TONE_CDMA_PIP, 90)
+            tg.startTone(ToneGenerator.TONE_CDMA_PIP, 85)
             handler.postDelayed({
-                try {
-                    tg.startTone(ToneGenerator.TONE_CDMA_PIP, 90)
-                } catch (_: Exception) {
-                }
-            }, 110L)
+                runCatching { tg.startTone(ToneGenerator.TONE_PROP_ACK, 110) }
+            }, 105L)
             handler.postDelayed({
-                try {
-                    tg.release()
-                } catch (_: Exception) {
-                }
-            }, 400L)
-        } catch (e: Exception) {
+                runCatching { tg.release() }
+            }, 420L)
+        } catch (_: Exception) {
         }
     }
 }

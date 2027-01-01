@@ -1,5 +1,3 @@
-// ===== REPLACE (purani file hatao, ye daalo) =====
-// Yaha rakho: app/src/main/java/com/bipin/clicker/AreaPrefs.kt
 package com.bipin.clicker
 
 import android.content.Context
@@ -7,16 +5,21 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /**
- * Saari settings yahan persist hoti hain (SharedPreferences me JSON ke roop me),
- * app restart / phone restart ke baad bhi bani rehti hain.
+ * Persisted Pickup/Drop rules (A = Accept, R = Reject), custom localities/folders,
+ * pickup special keywords, and Max pickup KM.
  *
- * Selection model: Map<cityName, Set<locality>> - agar kisi city ke liye set me
- * sirf ALL_MARKER ho, to us poori city ki har (verified + custom) locality match
- * hoti hai.
+ * SPEED DESIGN:
+ * Every rule, alias, pincode set, and word-boundary Regex is pre-compiled into
+ * an immutable [CompiledRules] snapshot whenever settings change.
+ * The hot accept path NEVER touches SharedPreferences, JSON, or Regex compilation.
  */
 object AreaPrefs {
 
     const val ALL_MARKER = "__ALL__"
+
+    enum class Decision { ACCEPT, REJECT, NON_MATCH }
+
+    data class MatchResult(val decision: Decision, val reason: String)
 
     private const val PREFS_NAME = "clicker_area_prefs"
     private const val KEY_PICKUP_JSON = "pickup_selections_json"
@@ -31,10 +34,116 @@ object AreaPrefs {
     private const val KEY_BUBBLE_MANUAL_OFF = "bubble_manually_off"
     private const val KEY_ORDERS_ACCEPTED_COUNT = "orders_accepted_count"
 
-    // v13 SPEED: selections + pause state memory me cache hain (0ms lookup)
+    // Pre-compiled regexes (zero allocation inside hot scan)
+    private val DIST_TOKEN_RE = Regex(
+        "(\\d+(?:[.,]\\d+)?)\\s*(kms?|kilometers?|meters?|mtrs?|m)\\b",
+        RegexOption.IGNORE_CASE
+    )
+    private val METER_QUAL_RE = Regex("^\\s*(?:away|from\\s+you|\\))", RegexOption.IGNORE_CASE)
+    private val TOTAL_TRIP_TAG_RE = Regex("\\b(?:total|trip|fare|est(?:imated)?|overall)\\b", RegexOption.IGNORE_CASE)
+    private val NON_PICKUP_DIST_TAG_RE = Regex(
+        "\\b(?:drop(?:[\\s-]*off)?|destination|deliver(?:y)?|total|trip|fare|est(?:imated)?|overall)\\b",
+        RegexOption.IGNORE_CASE
+    )
+    private val ACCEPT_IN_RE = Regex("accept\\s*in\\s*\\d*\\s*s?", RegexOption.IGNORE_CASE)
+    private val KM_HEADER_RE = Regex(
+        "(?:\\(\\s*)?\\d+(?:[.,]\\d+)?\\s*(?:(?:kms?|kilometers?|meters?|mtrs?)(?:\\s*away|\\s*from\\s*you)?\\b|m(?:\\s*away|\\s*from\\s*you|\\s*\\)))(?:\\s*\\))?",
+        RegexOption.IGNORE_CASE
+    )
+    private val STANDALONE_KM_RE = Regex(
+        "^(?:\\(\\s*)?\\d+(?:[.,]\\d+)?\\s*(?:kms?|kilometers?|meters?|mtrs?|m)(?:\\s*away|\\s*from\\s*you)?(?:\\s*\\))?$",
+        RegexOption.IGNORE_CASE
+    )
+    private val LINE_SPLIT_RE = Regex("\\s*\\|\\s*|\\n+")
+    private val PICKUP_LABEL_RE = Regex("\\bpick[\\s-]*up\\b", RegexOption.IGNORE_CASE)
+    private val DROP_LABEL_RE = Regex("\\bdrop(?:[\\s-]*off)?\\b", RegexOption.IGNORE_CASE)
+    private val PIN_LINE_RE = Regex(
+        "(?<![0-9])\\d{6}(?![0-9])|,\\s*india\\b|\\b(?:gurugram|gurgaon|new delhi|delhi|noida|greater noida|faridabad|ghaziabad|haryana|uttar pradesh)\\b",
+        RegexOption.IGNORE_CASE
+    )
+    private val FARE_ONLY_RE = Regex("^(?:\\u20B9|rs\\.?|inr)\\s*\\d+", RegexOption.IGNORE_CASE)
+    private val GREATER_NOIDA_RE = Regex("greater[\\s\\-]*noida|gr\\.?\\s*noida")
+    private val SECTOR_SPLIT_RE = Regex("^(.+?)\\s+(sector\\s+[a-z0-9]+)$")
+    private val SEC_ABBREV_RE = Regex("^sector\\s+([a-z0-9-]+)$")
+    private val PHASE_ABBREV_RE = Regex("^(.+?)\\s+phase\\s+([a-z0-9]+)$")
+    private val GENERIC_LOCALITY_RE = Regex("^(?:sector|sec|phase|block|pocket|stage|part)\\s*[a-z0-9-]+$")
+    private val PIN_RE = Regex("(?<![0-9])(110\\d{3})(?![0-9])")
+    private val NON_ALNUM_RE = Regex("[^a-z0-9]+")
+    private val WORD_SPLIT_RE = Regex("[\\s\\-]+")
+
+    private const val ZONE_PREFIX = "delhi - "
+
+    private val CITY_ALIASES: Map<String, List<String>> = mapOf(
+        "gurugram" to listOf("gurugram", "gurgaon", "ggn"),
+        "delhi" to listOf("delhi", "new delhi", "ncr"),
+        "greater noida" to listOf("greater noida", "gr. noida", "gr noida", "greaternoida"),
+        "noida" to listOf("noida", "new okhla", "noida extension"),
+        "ghaziabad" to listOf("ghaziabad", "gzb"),
+        "faridabad" to listOf("faridabad", "fbd"),
+        "sonipat" to listOf("sonipat", "sonepat"),
+        "bahadurgarh" to listOf("bahadurgarh", "bahadurgadh"),
+        "meerut" to listOf("meerut", "merath"),
+    )
+
+    private val CITY_PIN_PREFIXES: Map<String, Regex> = mapOf(
+        "delhi" to Regex("(?<![0-9])110\\d{3}(?![0-9])"),
+        "gurugram" to Regex("(?<![0-9])122\\d{3}(?![0-9])"),
+        "greater noida" to Regex("(?<![0-9])20131\\d(?![0-9])"),
+        "noida" to Regex("(?<![0-9])20130\\d(?![0-9])"),
+        "faridabad" to Regex("(?<![0-9])121\\d{3}(?![0-9])"),
+        "ghaziabad" to Regex("(?<![0-9])2010\\d{2}(?![0-9])"),
+        "sonipat" to Regex("(?<![0-9])131\\d{3}(?![0-9])"),
+        "bahadurgarh" to Regex("(?<![0-9])12450\\d(?![0-9])"),
+        "meerut" to Regex("(?<![0-9])250\\d{3}(?![0-9])"),
+    )
+
+    private val WORD_CACHE = java.util.concurrent.ConcurrentHashMap<String, Regex>()
+
+    // Pre-compiled immutable rule representation (rebuilt only on settings change)
+    private class CompiledLocality(
+        val label: String,
+        val norm: String,
+        val isGeneric: Boolean,
+        val regexes: List<Regex>,
+        val sectorPair: Pair<Regex, List<Regex>>?
+    )
+
+    private class CompiledCityRule(
+        val cityNorm: String,
+        val isCustomFolder: Boolean,
+        val isZone: Boolean,
+        val targetCityNorm: String,
+        val matchAll: Boolean,
+        val aliasRegexes: List<Regex>,
+        val pinRegex: Regex?,
+        val zonePins: Set<String>,
+        val zoneAllRegexes: List<Regex>,
+        val localities: List<CompiledLocality>
+    )
+
+    private class CompiledKeyword(
+        val label: String,
+        val regex: Regex,
+        val compact: String
+    )
+
+    private class CompiledRules(
+        val version: Long,
+        val pickupAccept: List<CompiledCityRule>,
+        val dropAccept: List<CompiledCityRule>,
+        val pickupReject: List<CompiledCityRule>,
+        val dropReject: List<CompiledCityRule>,
+        val pickupKeywords: List<CompiledKeyword>,
+        val maxPickupKm: Float,
+        val hasPickupRestriction: Boolean,
+        val hasDropAccept: Boolean
+    )
+
+    private class OrderSplit(val pickup: String, val drop: String, val confident: Boolean)
+
     @Volatile var settingsVersion: Long = 1L
         private set
-    private fun bumpSettingsVersion() { settingsVersion++ }
+
     @Volatile private var isPausedCache: Boolean? = null
     @Volatile private var pickupCache: Map<String, Set<String>>? = null
     @Volatile private var dropCache: Map<String, Set<String>>? = null
@@ -46,14 +155,22 @@ object AreaPrefs {
     @Volatile private var ordersAcceptedCache: Int? = null
     @Volatile private var customLocalitiesCache: Map<String, List<String>>? = null
     @Volatile private var verifiedCityKeysNormCache: Set<String>? = null
+    @Volatile private var zoneNamesCache: Map<String, List<String>>? = null
+    @Volatile private var zonePinsCache: Map<String, Set<String>>? = null
+    @Volatile private var compiledRulesCache: CompiledRules? = null
+
+    private fun bumpSettingsVersion() {
+        settingsVersion++
+        compiledRulesCache = null
+    }
 
     private fun copySelections(src: Map<String, Set<String>>): Map<String, Set<String>> {
-        val out = LinkedHashMap<String, Set<String>>()
+        val out = LinkedHashMap<String, Set<String>>(src.size)
         src.forEach { (k, v) -> out[k] = v.toSet() }
         return out
     }
 
-    // ---------- Pause / resume (floating bubble) ----------
+    // ---------- Pause / resume ----------
 
     fun setPaused(context: Context, paused: Boolean) {
         isPausedCache = paused
@@ -101,21 +218,34 @@ object AreaPrefs {
         bumpSettingsVersion()
     }
 
-    fun getRejectPickupSelections(context: Context): Map<String, Set<String>> = emptyMap()
+    fun getRejectPickupSelections(context: Context): Map<String, Set<String>> =
+        rejectPickupCache ?: readSelections(context, KEY_REJECT_PICKUP_JSON)
+            .also { rejectPickupCache = it }
 
     fun setRejectPickupSelections(context: Context, selections: Map<String, Set<String>>) {
-        rejectPickupCache = emptyMap()
-        prefs(context).edit().remove(KEY_REJECT_PICKUP_JSON).apply()
+        writeSelections(context, KEY_REJECT_PICKUP_JSON, selections)
+        rejectPickupCache = copySelections(selections)
+        bumpSettingsVersion()
     }
 
-    fun getRejectDropSelections(context: Context): Map<String, Set<String>> = emptyMap()
+    fun getRejectDropSelections(context: Context): Map<String, Set<String>> =
+        rejectDropCache ?: readSelections(context, KEY_REJECT_DROP_JSON)
+            .also { rejectDropCache = it }
 
     fun setRejectDropSelections(context: Context, selections: Map<String, Set<String>>) {
-        rejectDropCache = emptyMap()
-        prefs(context).edit().remove(KEY_REJECT_DROP_JSON).apply()
+        writeSelections(context, KEY_REJECT_DROP_JSON, selections)
+        rejectDropCache = copySelections(selections)
+        bumpSettingsVersion()
     }
 
-    // ---------- User-added custom localities ----------
+    fun getTotalRejectCount(context: Context): Int {
+        var count = 0
+        for ((_, set) in getRejectPickupSelections(context)) count += set.size
+        for ((_, set) in getRejectDropSelections(context)) count += set.size
+        return count
+    }
+
+    // ---------- User-added custom localities & folders ----------
 
     fun getCustomLocalities(context: Context): Map<String, List<String>> {
         customLocalitiesCache?.let { return it }
@@ -129,11 +259,12 @@ object AreaPrefs {
             val obj = JSONObject(raw)
             obj.keys().forEach { city ->
                 val arr = obj.getJSONArray(city)
-                val list = mutableListOf<String>()
+                val list = ArrayList<String>(arr.length())
                 for (i in 0 until arr.length()) list.add(arr.getString(i))
                 result[city] = list
             }
-        } catch (_: Exception) { }
+        } catch (_: Exception) {
+        }
         customLocalitiesCache = result
         return result
     }
@@ -142,11 +273,6 @@ object AreaPrefs {
         addCustomLocalities(context, city, listOf(locality))
     }
 
-    /**
-     * User apna "naya folder" (naya city naam) ek saath kai jagah ke naam daalkar bana sakta
-     * hai. Agar ye city naam pehle se verified list me nahi hai, to ye bilkul naya folder ban
-     * jata hai, Gurugram/Noida jaisa.
-     */
     fun addCustomLocalities(context: Context, city: String, localities: List<String>) {
         val cleanCity = city.trim()
         if (cleanCity.isEmpty()) return
@@ -158,25 +284,26 @@ object AreaPrefs {
         val seen = existing.map { it.lowercase() }.toMutableSet()
         for (loc in clean) {
             val k = loc.lowercase()
-            if (k !in seen) { existing.add(loc); seen.add(k) }
+            if (k !in seen) {
+                existing.add(loc)
+                seen.add(k)
+            }
         }
         current[cleanCity] = existing
         customLocalitiesCache = current.mapValues { it.value.toList() }
+        bumpSettingsVersion()
 
         val obj = JSONObject()
         current.forEach { (c, list) -> obj.put(c, JSONArray(list)) }
         prefs(context).edit().putString(KEY_CUSTOM_JSON, obj.toString()).apply()
     }
 
-    /**
-     * User ka khud bananaya poora folder hata do - Pickup/Drop me agar wo select bhi tha,
-     * wo bhi hat jata hai (purani, ab-na-maujood city select rahna hi nahi chahiye).
-     */
     fun removeCustomCity(context: Context, city: String) {
         val cleanCity = city.trim()
         val current = getCustomLocalities(context).toMutableMap()
         if (current.remove(cleanCity) == null) return
         customLocalitiesCache = current.mapValues { it.value.toList() }
+        bumpSettingsVersion()
 
         val obj = JSONObject()
         current.forEach { (c, list) -> obj.put(c, JSONArray(list)) }
@@ -186,25 +313,14 @@ object AreaPrefs {
         if (pickup.remove(cleanCity) != null) setPickupSelections(context, pickup)
         val drop = getDropSelections(context).toMutableMap()
         if (drop.remove(cleanCity) != null) setDropSelections(context, drop)
-        val rejectPickup = getRejectPickupSelections(context).toMutableMap()
-        if (rejectPickup.remove(cleanCity) != null) setRejectPickupSelections(context, rejectPickup)
-        val rejectDrop = getRejectDropSelections(context).toMutableMap()
-        if (rejectDrop.remove(cleanCity) != null) setRejectDropSelections(context, rejectDrop)
+        val rp = getRejectPickupSelections(context).toMutableMap()
+        if (rp.remove(cleanCity) != null) setRejectPickupSelections(context, rp)
+        val rd = getRejectDropSelections(context).toMutableMap()
+        if (rd.remove(cleanCity) != null) setRejectDropSelections(context, rd)
     }
 
-    // ---------- Matching (real screen text ke against) ----------
+    // ---------- Keywords & Max KM ----------
 
-    /**
-     * Order tabhi match hota hai jab:
-     * - Drop selections me se koi bhi city/locality screen ke text me mile (Drop hamesha zaroori hai)
-     * - Pickup selections khaali hain (koi restriction nahi) YA Pickup me se koi city/locality bhi mile
-     *
-     * "All <City>" select karne par sirf city ka naam screen text me dhoondha jaata hai
-     * (kisi bhi sector/locality ke saath match ho jaata hai). Ek specific locality select
-     * karne par city ka naam AUR us locality ka naam - dono screen text me hone chahiye
-     * (isse "Sector 5" jaisा common naam galti se doosri city se match nahi karta).
-     */
-    /** Pickup ke "khaas jagah ke naam" (jaise Mote Lala, Gurudwara). Inme se KOI EK bhi mile to chalega. */
     fun getPickupKeywords(context: Context): List<String> =
         pickupKeywordsCache ?: (prefs(context).getString(KEY_PICKUP_KEYWORDS, "") ?: "")
             .split("\n").map { it.trim() }.filter { it.isNotEmpty() }
@@ -217,7 +333,6 @@ object AreaPrefs {
         prefs(context).edit().putString(KEY_PICKUP_KEYWORDS, clean.joinToString("\n")).apply()
     }
 
-    /** Pickup max distance in km (0f = off / koi distance limit nahi). */
     fun getMaxPickupKm(context: Context): Float =
         maxPickupKmCache ?: prefs(context).getFloat(KEY_MAX_PICKUP_KM, 0f).coerceAtLeast(0f)
             .also { maxPickupKmCache = it }
@@ -229,11 +344,10 @@ object AreaPrefs {
         prefs(context).edit().putFloat(KEY_MAX_PICKUP_KM, clean).apply()
     }
 
-    /** Popup par Pickup KM na likha ho to bhi Drop match par uthaye (default true). */
+    /** Original setting preserved: if Popup doesn't show Pickup KM, allow accepting on Drop match (default true). */
     fun isAllowPickupWhenKmMissing(context: Context): Boolean =
-        allowMissingKmCache ?: prefs(context).getBoolean(KEY_ALLOW_MISSING_KM, true).also {
-            allowMissingKmCache = it
-        }
+        allowMissingKmCache ?: prefs(context).getBoolean(KEY_ALLOW_MISSING_KM, true)
+            .also { allowMissingKmCache = it }
 
     fun setAllowPickupWhenKmMissing(context: Context, allow: Boolean) {
         allowMissingKmCache = allow
@@ -241,16 +355,326 @@ object AreaPrefs {
         prefs(context).edit().putBoolean(KEY_ALLOW_MISSING_KM, allow).apply()
     }
 
-    private val DIST_TOKEN_RE = Regex("(\\d+(?:[.,]\\d+)?)\\s*(kms?|kilometers?|meters?|mtrs?|m)\\b", RegexOption.IGNORE_CASE)
-    private val METER_QUAL_RE = Regex("^\\s*(?:away|from\\s+you|\\))", RegexOption.IGNORE_CASE)
-    private val TOTAL_TRIP_TAG_RE = Regex("\\b(?:total|trip|fare|est(?:imated)?|overall)\\b", RegexOption.IGNORE_CASE)
-    private val NON_PICKUP_DIST_TAG_RE = Regex("\\b(?:drop(?:[\\s-]*off)?|destination|deliver(?:y)?|total|trip|fare|est(?:imated)?|overall)\\b", RegexOption.IGNORE_CASE)
+    // ---------- Cache prewarm & compilation ----------
+
+    fun prewarm(context: Context) {
+        val app = context.applicationContext
+        isPaused(app)
+        getRules(app)
+    }
+
+    private fun getRules(context: Context): CompiledRules {
+        val curVer = settingsVersion
+        val cached = compiledRulesCache
+        if (cached != null && cached.version == curVer) return cached
+
+        val app = context.applicationContext
+        val p = getPickupSelections(app)
+        val d = getDropSelections(app)
+        val rp = getRejectPickupSelections(app)
+        val rd = getRejectDropSelections(app)
+        val kw = getPickupKeywords(app)
+        val maxKm = getMaxPickupKm(app)
+        val custom = getCustomLocalities(app)
+
+        val pickupAccept = compileRuleMap(app, p, custom)
+        val dropAccept = compileRuleMap(app, d, custom)
+        val pickupReject = compileRuleMap(app, rp, custom)
+        val dropReject = compileRuleMap(app, rd, custom)
+        val compiledKeywords = kw.mapNotNull { raw ->
+            val norm = normalize(raw)
+            if (norm.isEmpty()) null else CompiledKeyword(
+                label = raw,
+                regex = wordRegex(norm),
+                compact = NON_ALNUM_RE.replace(norm, "")
+            )
+        }
+        val rules = CompiledRules(
+            version = curVer,
+            pickupAccept = pickupAccept,
+            dropAccept = dropAccept,
+            pickupReject = pickupReject,
+            dropReject = dropReject,
+            pickupKeywords = compiledKeywords,
+            maxPickupKm = maxKm,
+            hasPickupRestriction = pickupAccept.isNotEmpty() || compiledKeywords.isNotEmpty() || maxKm > 0f,
+            hasDropAccept = dropAccept.isNotEmpty()
+        )
+        compiledRulesCache = rules
+        return rules
+    }
+
+    private fun compileLocality(label: String): CompiledLocality? {
+        val norm = normalize(label)
+        if (norm.isEmpty()) return null
+        val regs = ArrayList<Regex>(3)
+        regs.add(wordRegex(norm))
+        var secPair: Pair<Regex, List<Regex>>? = null
+        val secSplit = SECTOR_SPLIT_RE.find(norm)
+        if (secSplit != null) {
+            val part1 = wordRegex(secSplit.groupValues[1])
+            val part2 = secSplit.groupValues[2]
+            val p2List = listOf(
+                wordRegex(part2),
+                wordRegex(part2.replaceFirst("sector ", "sec "))
+            )
+            secPair = part1 to p2List
+        }
+        val secM = SEC_ABBREV_RE.find(norm)
+        if (secM != null) regs.add(wordRegex("sec ${secM.groupValues[1]}"))
+        val phM = PHASE_ABBREV_RE.find(norm)
+        if (phM != null) regs.add(wordRegex("${phM.groupValues[1]} ph ${phM.groupValues[2]}"))
+
+        return CompiledLocality(
+            label = label,
+            norm = norm,
+            isGeneric = GENERIC_LOCALITY_RE.matches(norm),
+            regexes = regs,
+            sectorPair = secPair
+        )
+    }
+
+    private fun compileRuleMap(
+        app: Context,
+        selections: Map<String, Set<String>>,
+        customFolders: Map<String, List<String>>
+    ): List<CompiledCityRule> {
+        if (selections.isEmpty()) return emptyList()
+        val out = ArrayList<CompiledCityRule>(selections.size)
+        for ((city, localities) in selections) {
+            val cityNorm = normalize(city)
+            if (cityNorm.isEmpty() || localities.isEmpty()) continue
+            val isCustom = !isVerifiedCityKey(app, cityNorm)
+            val isZone = !isCustom && cityNorm.startsWith(ZONE_PREFIX)
+            val targetCity = if (isZone) "delhi" else cityNorm
+            val matchAll = localities.contains(ALL_MARKER)
+
+            if (isCustom) {
+                val rawLocs = if (matchAll) customFolders[city].orEmpty() else localities.toList()
+                val compiledLocs = rawLocs.mapNotNull { compileLocality(it) }
+                if (compiledLocs.isEmpty()) continue
+                out.add(
+                    CompiledCityRule(
+                        cityNorm = cityNorm,
+                        isCustomFolder = true,
+                        isZone = false,
+                        targetCityNorm = targetCity,
+                        matchAll = matchAll,
+                        aliasRegexes = emptyList(),
+                        pinRegex = null,
+                        zonePins = emptySet(),
+                        zoneAllRegexes = emptyList(),
+                        localities = compiledLocs
+                    )
+                )
+            } else {
+                val aliasRegs = cityAliases(targetCity).map { wordRegex(it) }
+                val pinReg = CITY_PIN_PREFIXES[targetCity]
+                val zPins = if (isZone && matchAll) zonePins(app, cityNorm) else emptySet()
+                val zLocRegs = if (isZone && matchAll) {
+                    zoneNames(app, cityNorm).mapNotNull { normalize(it).takeIf { n -> n.isNotEmpty() }?.let(::wordRegex) }
+                } else emptyList()
+                val compiledLocs = if (matchAll) emptyList() else localities.filter { it != ALL_MARKER }.mapNotNull { compileLocality(it) }
+                out.add(
+                    CompiledCityRule(
+                        cityNorm = cityNorm,
+                        isCustomFolder = false,
+                        isZone = isZone,
+                        targetCityNorm = targetCity,
+                        matchAll = matchAll,
+                        aliasRegexes = aliasRegs,
+                        pinRegex = pinReg,
+                        zonePins = zPins,
+                        zoneAllRegexes = zLocRegs,
+                        localities = compiledLocs
+                    )
+                )
+            }
+        }
+        return out
+    }
+
+    // ---------- Fast Order Evaluation (Hot Path) ----------
+
+    fun matchesRejectText(context: Context, rawScreenText: String): Boolean =
+        evaluateScreenText(context, rawScreenText).decision == Decision.REJECT
+
+    fun matchesScreenText(context: Context, rawScreenText: String): Boolean =
+        evaluateScreenText(context, rawScreenText).decision == Decision.ACCEPT
+
+    fun evaluateScreenText(context: Context, rawScreenText: String): MatchResult {
+        val rules = getRules(context)
+        val split = splitOrderDetailed(rawScreenText)
+        val fullNorm = normalize(rawScreenText)
+        val pickupNorm = split.pickup
+        val dropNorm = split.drop
+
+        // 1. REJECT (R) ALWAYS BEATS ACCEPT (A)
+        if (rules.pickupReject.isNotEmpty() && matchesCompiledRules(rules.pickupReject, pickupNorm, fullNorm)) {
+            return MatchResult(Decision.REJECT, "REJECT (R) pickup match")
+        }
+        if (rules.dropReject.isNotEmpty() && matchesCompiledRules(rules.dropReject, dropNorm, fullNorm)) {
+            return MatchResult(Decision.REJECT, "REJECT (R) drop match")
+        }
+
+        // 2. If Drop (A) is empty, accept NOTHING
+        if (!rules.hasDropAccept) {
+            return MatchResult(Decision.NON_MATCH, "Drop (A) khali hai")
+        }
+
+        // 3. Drop (A) must match
+        if (!matchesCompiledRules(rules.dropAccept, dropNorm, fullNorm)) {
+            return MatchResult(Decision.NON_MATCH, "Drop (A) match nahi hua")
+        }
+
+        // 4. Pickup check (original settings behavior preserved):
+        //    - Neither set -> pickup free (accept from anywhere)
+        //    - Only Location/Keywords set -> Location/Keywords must match
+        //    - Only Max KM set -> KM must be <= Max KM
+        //    - BOTH set -> BOTH Location/Keywords AND Max KM must match
+        //    - If KM is missing on card, respect isAllowPickupWhenKmMissing (default true)
+        if (!rules.hasPickupRestriction) {
+            return MatchResult(Decision.ACCEPT, "Drop (A) match (pickup free)")
+        }
+
+        val hasPickupLoc = rules.pickupAccept.isNotEmpty() || rules.pickupKeywords.isNotEmpty()
+        val locMatched = !hasPickupLoc ||
+            (rules.pickupAccept.isNotEmpty() && matchesCompiledRules(rules.pickupAccept, pickupNorm, fullNorm)) ||
+            (rules.pickupKeywords.isNotEmpty() && matchesKeywords(rules.pickupKeywords, pickupNorm))
+
+        if (!locMatched) {
+            return MatchResult(Decision.NON_MATCH, "Pickup (A) match nahi hua")
+        }
+
+        if (rules.maxPickupKm > 0f) {
+            val distKm = if (split.confident) extractDistanceKm(pickupNorm) else null
+            val allowMissing = isAllowPickupWhenKmMissing(context)
+            if (distKm == null) {
+                return if (allowMissing) {
+                    MatchResult(Decision.ACCEPT, "Drop (A) match (pickup KM card me nahi tha)")
+                } else {
+                    MatchResult(Decision.NON_MATCH, "Pickup KM nahi mila (skip)")
+                }
+            }
+            if (distKm > rules.maxPickupKm + 0.0001f) {
+                return MatchResult(Decision.NON_MATCH, "Pickup ${distKm}km > max ${rules.maxPickupKm}km")
+            }
+            return MatchResult(Decision.ACCEPT, "Pickup ${distKm}km <= ${rules.maxPickupKm}km + Drop (A)")
+        }
+
+        return MatchResult(Decision.ACCEPT, "Pickup + Drop (A) match")
+    }
+
+    private fun matchesKeywords(keywords: List<CompiledKeyword>, pickupNorm: String): Boolean {
+        var compact: String? = null
+        for (i in keywords.indices) {
+            val kw = keywords[i]
+            if (kw.regex.containsMatchIn(pickupNorm)) return true
+            if (kw.compact.length >= 5) {
+                val c = compact ?: NON_ALNUM_RE.replace(pickupNorm, "").also { compact = it }
+                if (c.contains(kw.compact)) return true
+            }
+        }
+        return false
+    }
+
+    private fun matchesCompiledRules(
+        rules: List<CompiledCityRule>,
+        segmentNorm: String,
+        fullNorm: String
+    ): Boolean {
+        for (i in rules.indices) {
+            val rule = rules[i]
+            if (rule.isCustomFolder) {
+                for (j in rule.localities.indices) {
+                    if (localityMatchesCompiled(segmentNorm, rule.localities[j])) return true
+                }
+                continue
+            }
+
+            val cityMatched = cityRuleMatches(rule, segmentNorm)
+            if (rule.matchAll) {
+                if (cityMatched) {
+                    if (!rule.isZone) return true
+                    if (zoneAnyMatchCompiled(rule, segmentNorm)) return true
+                    continue
+                }
+                if (rule.isZone && !mentionsOtherKnownCity("delhi", segmentNorm) &&
+                    zoneAnyMatchCompiled(rule, segmentNorm)
+                ) {
+                    return true
+                }
+                continue
+            }
+
+            if (!cityMatched && mentionsOtherKnownCity(rule.targetCityNorm, segmentNorm)) continue
+            val fullCardCityMatched = cityMatched || cityRuleMatches(rule, fullNorm)
+            for (j in rule.localities.indices) {
+                val loc = rule.localities[j]
+                if ((cityMatched || !loc.isGeneric || fullCardCityMatched) &&
+                    localityMatchesCompiled(segmentNorm, loc)
+                ) {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
+    private fun localityMatchesCompiled(text: String, loc: CompiledLocality): Boolean {
+        for (i in loc.regexes.indices) {
+            if (loc.regexes[i].containsMatchIn(text)) return true
+        }
+        val pair = loc.sectorPair
+        if (pair != null && pair.first.containsMatchIn(text)) {
+            for (i in pair.second.indices) {
+                if (pair.second[i].containsMatchIn(text)) return true
+            }
+        }
+        return false
+    }
+
+    private fun cityRuleMatches(rule: CompiledCityRule, text: String): Boolean {
+        val t = if (rule.targetCityNorm == "noida") GREATER_NOIDA_RE.replace(text, " ") else text
+        for (i in rule.aliasRegexes.indices) {
+            if (rule.aliasRegexes[i].containsMatchIn(t)) return true
+        }
+        return rule.pinRegex?.containsMatchIn(text) == true
+    }
+
+    private fun zoneAnyMatchCompiled(rule: CompiledCityRule, text: String): Boolean {
+        for (i in rule.zoneAllRegexes.indices) {
+            if (rule.zoneAllRegexes[i].containsMatchIn(text)) return true
+        }
+        if (rule.zonePins.isNotEmpty()) {
+            for (m in PIN_RE.findAll(text)) {
+                if (m.value in rule.zonePins) return true
+            }
+        }
+        return false
+    }
+
+    private fun mentionsOtherKnownCity(targetCityNorm: String, text: String): Boolean {
+        for (cityKey in CITY_ALIASES.keys) {
+            if (cityKey == targetCityNorm) continue
+            if (targetCityNorm == "greater noida" && cityKey == "noida") continue
+            val t = if (cityKey == "noida") GREATER_NOIDA_RE.replace(text, " ") else text
+            val aliases = CITY_ALIASES[cityKey] ?: continue
+            for (i in aliases.indices) {
+                if (wordRegex(aliases[i]).containsMatchIn(t)) return true
+            }
+            val pinRe = CITY_PIN_PREFIXES[cityKey]
+            if (pinRe != null && pinRe.containsMatchIn(text)) return true
+        }
+        return false
+    }
+
+    // ---------- Distance parser ----------
 
     private fun hasDistanceUnitHint(text: String): Boolean {
         var hasDigit = false
-        for (i in 0 until text.length) {
-            val c = text[i]
-            if (c in '0'..'9') {
+        for (i in text.indices) {
+            if (text[i] in '0'..'9') {
                 hasDigit = true
                 break
             }
@@ -269,16 +693,16 @@ object AreaPrefs {
             val rawNum = m.groupValues.getOrNull(1)?.replace(',', '.') ?: continue
             val unit = m.groupValues.getOrNull(2)?.lowercase() ?: "km"
             val valNum = rawNum.toFloatOrNull() ?: continue
-            // Address ke andar "131 M Block" ya "200 M" ko galti se pickup distance mat maano
             if (unit == "m") {
                 if (valNum < 50f) continue
-                val after = text.substring((m.range.last + 1).coerceAtMost(text.length), (m.range.last + 14).coerceAtMost(text.length))
+                val after = text.substring(
+                    (m.range.last + 1).coerceAtMost(text.length),
+                    (m.range.last + 14).coerceAtMost(text.length)
+                )
                 val prevCh = if (m.range.first > 0) text[m.range.first - 1] else ' '
                 if (prevCh != '(' && !METER_QUAL_RE.containsMatchIn(after)) continue
             }
             val km = if (unit.startsWith("m")) valNum / 1000f else valNum
-
-            // Kabhi bhi Drop / Total / Trip / Fare ki doori ko Pickup KM mat maano
             val ctxStart = (m.range.first - 24).coerceAtLeast(0)
             val ctxEnd = (m.range.last + 25).coerceAtMost(text.length)
             val around = text.substring(ctxStart, ctxEnd)
@@ -289,106 +713,7 @@ object AreaPrefs {
         return null
     }
 
-    fun prewarm(context: Context) {
-        val app = context.applicationContext
-        isPaused(app)
-        val p = getPickupSelections(app)
-        val d = getDropSelections(app)
-        val rp = getRejectPickupSelections(app)
-        val rd = getRejectDropSelections(app)
-        val kw = getPickupKeywords(app)
-        getMaxPickupKm(app)
-        isAllowPickupWhenKmMissing(app)
-        val custom = getCustomLocalities(app)
-        verifiedCityKeysNorm(app)
-
-        fun warmMap(m: Map<String, Set<String>>) {
-            for ((city, locs) in m) {
-                val cityNorm = normalize(city)
-                if (cityNorm.isEmpty()) continue
-                val zone = isZone(cityNorm)
-                cityAliases(if (zone) "delhi" else cityNorm).forEach { wordRegex(it) }
-                if (zone && locs.contains(ALL_MARKER)) {
-                    zoneNames(app, cityNorm).forEach { wordRegex(normalize(it)) }
-                    zonePins(app, cityNorm)
-                }
-                if (!isVerifiedCityKey(app, cityNorm)) {
-                    custom[city].orEmpty().forEach { wordRegex(normalize(it)) }
-                }
-                for (loc in locs) {
-                    if (loc != ALL_MARKER) {
-                        val ln = normalize(loc)
-                        if (ln.isNotEmpty()) wordRegex(ln)
-                    }
-                }
-            }
-        }
-        warmMap(p)
-        warmMap(d)
-        warmMap(rp)
-        warmMap(rd)
-        kw.forEach { wordRegex(normalize(it)) }
-    }
-
-    fun matchesRejectText(context: Context, rawScreenText: String): Boolean = false
-
-    fun matchesScreenText(context: Context, rawScreenText: String): Boolean {
-        val dropSelections = getDropSelections(context)
-        // Drop (A) set kiye bina kabhi match nahi hoga — instant exit
-        if (dropSelections.isEmpty()) return false
-
-        val pickupSelections = getPickupSelections(context)
-        val pickupKeywords = getPickupKeywords(context)
-        val maxPickupKm = getMaxPickupKm(context)
-
-        val hasPickupLoc = pickupSelections.isNotEmpty() || pickupKeywords.isNotEmpty()
-        val hasPickupKm = maxPickupKm > 0f
-
-        val fullNorm = normalize(rawScreenText)
-        // splitOrder ek hi baar chalao (with confidence flag so Drop KM never leaks into Pickup KM)
-        val split = splitOrderDetailed(rawScreenText)
-        val pickupText = split.pickup
-        val dropText = split.drop
-
-        // 1. Accept (A) Drop check
-        if (!selectionsMatchText(context, dropSelections, dropText, fullNorm)) return false
-
-        // 2. Accept (A) Pickup check:
-        // - Sirf KM set ho -> KM match
-        // - Sirf Location/Naam set ho -> Location/Naam match
-        // - DONO set hon -> DONO (Location/Naam AUR KM) match hone par hi order uthega
-        // - DONO me kuchh bhi set na ho -> Pickup kahin se bhi aur kitni bhi door se uthega
-        val locMatched = !hasPickupLoc ||
-            (pickupSelections.isNotEmpty() && selectionsMatchText(context, pickupSelections, pickupText, fullNorm)) ||
-            keywordMatches(pickupKeywords, pickupText)
-
-        if (!locMatched) return false
-
-        if (hasPickupKm) {
-            // Sirf confident split par hi pickup KM check karo — warna Drop ki "(50.3 km)"
-            // galti se pickup distance ban kar order slow/reject kar deti thi!
-            val pickupDistKm = if (split.confident) extractDistanceKm(pickupText) else null
-            val kmMatched = if (pickupDistKm != null) {
-                pickupDistKm <= maxPickupKm + 0.0001f
-            } else {
-                isAllowPickupWhenKmMissing(context)
-            }
-            if (!kmMatched) return false
-        }
-
-        return true
-    }
-
-    // ---------- Order card ko pickup / drop me todna ----------
-
-    private val ACCEPT_IN = Regex("accept\\s*in", RegexOption.IGNORE_CASE)
-    private val KM_HEADER = Regex("(?:\\(\\s*)?\\d+(?:[.,]\\d+)?\\s*(?:(?:kms?|kilometers?|meters?|mtrs?)(?:\\s*away|\\s*from\\s*you)?\\b|m(?:\\s*away|\\s*from\\s*you|\\s*\\)))(?:\\s*\\))?", RegexOption.IGNORE_CASE)
-    private val STANDALONE_KM_RE = Regex("^(?:\\(\\s*)?\\d+(?:[.,]\\d+)?\\s*(?:kms?|kilometers?|meters?|mtrs?|m)(?:\\s*away|\\s*from\\s*you)?(?:\\s*\\))?$", RegexOption.IGNORE_CASE)
-    private val LINE_SPLIT_RE = Regex("\\s*\\|\\s*|\\n+")
-    private val PICKUP_LABEL_RE = Regex("\\bpick[\\s-]*up\\b", RegexOption.IGNORE_CASE)
-    private val DROP_LABEL_RE = Regex("\\bdrop(?:[\\s-]*off)?\\b", RegexOption.IGNORE_CASE)
-    private val PIN_LINE_RE = Regex("(?<![0-9])\\d{6}(?![0-9])|,\\s*india\\b|\\b(?:gurugram|gurgaon|new delhi|delhi|noida|greater noida|faridabad|ghaziabad|haryana|uttar pradesh)\\b", RegexOption.IGNORE_CASE)
-    private val FARE_ONLY_RE = Regex("^(?:\\u20B9|rs\\.?|inr)\\s*\\d+", RegexOption.IGNORE_CASE)
+    // ---------- Pickup / Drop splitter ----------
 
     private fun isNonPlaceHeaderLine(line: String): Boolean {
         val t = line.trim().lowercase()
@@ -396,34 +721,20 @@ object AreaPrefs {
         if (t == "skip" || t.startsWith("skip ")) return true
         if (FARE_ONLY_RE.containsMatchIn(t)) return true
         if (TOTAL_TRIP_TAG_RE.containsMatchIn(t)) return true
-        if (KM_HEADER.containsMatchIn(t)) return true
+        if (KM_HEADER_RE.containsMatchIn(t)) return true
         return false
-    }
-
-    /**
-     * "Accept in Ns" ke baad ka text peeche wali screen ka hota hai (galat match karata tha),
-     * isliye wahin tak ka text lete hain.
-     * 1) Explicit PICKUP / DROP markers (sabse bharosemand jab dono maujood hon)
-     * 2) 2 leg-distance headers (Sector 34 (2.9 km) / Sector 52 (6.9 km) ya title + standalone km)
-     * 3) Drop label only fallback
-     * 4) 2 address blocks (6-digit PIN / India / city) par
-     */
-    private data class OrderSplit(val pickup: String, val drop: String, val confident: Boolean)
-
-    private fun splitOrder(rawText: String): Pair<String, String> {
-        val s = splitOrderDetailed(rawText)
-        return s.pickup to s.drop
     }
 
     private fun splitOrderDetailed(rawText: String): OrderSplit {
         var t = rawText
-        val acc = ACCEPT_IN.find(t)
+        val acc = ACCEPT_IN_RE.find(t)
         if (acc != null) t = t.substring(0, acc.range.first)
 
         val lines = t.split(LINE_SPLIT_RE).map { it.trim() }.filter { it.isNotEmpty() }
 
-        // 1. Explicit PICKUP / DROP marker lines first when both exist
-        val pLabelIdx = lines.indexOfFirst { PICKUP_LABEL_RE.containsMatchIn(it) && !DROP_LABEL_RE.containsMatchIn(it) }
+        val pLabelIdx = lines.indexOfFirst {
+            PICKUP_LABEL_RE.containsMatchIn(it) && !DROP_LABEL_RE.containsMatchIn(it)
+        }
         val dSearchStart = if (pLabelIdx >= 0) pLabelIdx + 1 else 1
         val dLabelIdx = if (dSearchStart < lines.size) {
             (dSearchStart until lines.size).firstOrNull {
@@ -432,17 +743,18 @@ object AreaPrefs {
         } else -1
 
         if (pLabelIdx >= 0 && dLabelIdx > pLabelIdx) {
-            val pick = lines.subList(pLabelIdx, dLabelIdx).joinToString(" | ")
-            val drop = lines.subList(dLabelIdx, lines.size).joinToString(" | ")
-            return OrderSplit(normalize(pick), normalize(drop), confident = true)
+            return OrderSplit(
+                normalize(lines.subList(pLabelIdx, dLabelIdx).joinToString(" | ")),
+                normalize(lines.subList(dLabelIdx, lines.size).joinToString(" | ")),
+                confident = true
+            )
         }
 
-        // 2. Distance headers (Total/Trip/Fare aur lambi address lines exclude)
         val legDistIdx = lines.indices.filter { idx ->
             val line = lines[idx]
             !TOTAL_TRIP_TAG_RE.containsMatchIn(line) &&
                 !NON_PICKUP_DIST_TAG_RE.containsMatchIn(line) &&
-                KM_HEADER.containsMatchIn(line) &&
+                KM_HEADER_RE.containsMatchIn(line) &&
                 (line.length <= 45 || line.trim().startsWith("(") || STANDALONE_KM_RE.matches(line.trim()))
         }
 
@@ -470,21 +782,23 @@ object AreaPrefs {
             }
 
             if (s2 > s1) {
-                val pick = lines.subList(s1, s2).joinToString(" | ")
-                val drop = lines.subList(s2, lines.size).joinToString(" | ")
-                return OrderSplit(normalize(pick), normalize(drop), confident = true)
+                return OrderSplit(
+                    normalize(lines.subList(s1, s2).joinToString(" | ")),
+                    normalize(lines.subList(s2, lines.size).joinToString(" | ")),
+                    confident = true
+                )
             }
         }
 
-        // 3. Explicit DROP marker alone
         if (pLabelIdx < 0 && dLabelIdx > 0) {
             val startPick = if (FARE_ONLY_RE.containsMatchIn(lines[0]) && dLabelIdx > 1) 1 else 0
-            val pick = lines.subList(startPick, dLabelIdx).joinToString(" | ")
-            val drop = lines.subList(dLabelIdx, lines.size).joinToString(" | ")
-            return OrderSplit(normalize(pick), normalize(drop), confident = true)
+            return OrderSplit(
+                normalize(lines.subList(startPick, dLabelIdx).joinToString(" | ")),
+                normalize(lines.subList(dLabelIdx, lines.size).joinToString(" | ")),
+                confident = true
+            )
         }
 
-        // 2b. Single leg-distance header (Porter popup: Pickup has NO km, Drop shows "Sector 62 (50.3 km)")
         if (legDistIdx.size == 1 && dLabelIdx < 0) {
             val onlyIdx = legDistIdx[0]
             val startPick = if (lines.isNotEmpty() && FARE_ONLY_RE.containsMatchIn(lines[0])) 1 else 0
@@ -497,13 +811,14 @@ object AreaPrefs {
                 dropStart = onlyIdx - 1
             }
             if (dropStart > startPick) {
-                val pick = lines.subList(startPick, dropStart).joinToString(" | ")
-                val drop = lines.subList(dropStart, lines.size).joinToString(" | ")
-                return OrderSplit(normalize(pick), normalize(drop), confident = true)
+                return OrderSplit(
+                    normalize(lines.subList(startPick, dropStart).joinToString(" | ")),
+                    normalize(lines.subList(dropStart, lines.size).joinToString(" | ")),
+                    confident = true
+                )
             }
         }
 
-        // 4. Two address blocks fallback
         val addrEndIdx = lines.indices.filter {
             lines[it].length >= 16 && PIN_LINE_RE.containsMatchIn(lines[it])
         }
@@ -511,9 +826,11 @@ object AreaPrefs {
             val splitAfterFirstAddr = addrEndIdx[0] + 1
             if (splitAfterFirstAddr < lines.size) {
                 val startPick = if (FARE_ONLY_RE.containsMatchIn(lines[0]) && splitAfterFirstAddr > 1) 1 else 0
-                val pick = lines.subList(startPick, splitAfterFirstAddr).joinToString(" | ")
-                val drop = lines.subList(splitAfterFirstAddr, lines.size).joinToString(" | ")
-                return OrderSplit(normalize(pick), normalize(drop), confident = true)
+                return OrderSplit(
+                    normalize(lines.subList(startPick, splitAfterFirstAddr).joinToString(" | ")),
+                    normalize(lines.subList(splitAfterFirstAddr, lines.size).joinToString(" | ")),
+                    confident = true
+                )
             }
         }
 
@@ -521,73 +838,13 @@ object AreaPrefs {
         return OrderSplit(all, all, confident = false)
     }
 
-    // ---------- Poore shabd ka match (Sector 5 ko Sector 50/51/56 se alag rakhta hai) ----------
-
-    private val WORD_CACHE = java.util.concurrent.ConcurrentHashMap<String, Regex>()
+    // ---------- Helpers ----------
 
     private fun wordRegex(phrase: String): Regex = WORD_CACHE.getOrPut(phrase) {
-        val body = phrase.trim().split(Regex("[\\s\\-]+"))
+        val body = phrase.trim().split(WORD_SPLIT_RE)
             .filter { it.isNotEmpty() }
             .joinToString("[\\s\\-]*") { Regex.escape(it) }
         Regex("(?<![a-z0-9])" + body + "(?![a-z0-9])")
-    }
-
-    private fun containsWord(text: String, phrase: String): Boolean =
-        phrase.isNotBlank() && wordRegex(phrase).containsMatchIn(text)
-
-    private fun keywordMatches(keywords: List<String>, pickupText: String): Boolean {
-        if (keywords.isEmpty()) return false
-        val pickupCompact by lazy { pickupText.replace(Regex("[^a-z0-9]+"), "") }
-        for (raw in keywords) {
-            val kw = normalize(raw)
-            if (kw.isEmpty()) continue
-            if (containsWord(pickupText, kw)) return true
-            val kwCompact = kw.replace(Regex("[^a-z0-9]+"), "")
-            if (kwCompact.length >= 5 && kw.contains(' ') && pickupCompact.contains(kwCompact)) {
-                return true
-            }
-        }
-        return false
-    }
-
-    private val GREATER_NOIDA = Regex("greater[\\s\\-]*noida|gr\\.?\\s*noida")
-    private val SECTOR_SPLIT = Regex("^(.+?)\\s+(sector\\s+[a-z0-9]+)$")
-    private val SEC_ABBREV = Regex("^sector\\s+([a-z0-9-]+)$")
-    private val PHASE_ABBREV = Regex("^(.+?)\\s+phase\\s+([a-z0-9]+)$")
-    private val GENERIC_LOCALITY_RE = Regex("^(?:sector|sec|phase|block|pocket|stage|part)\\s*[a-z0-9-]+$")
-
-    private fun cityMatches(cityNorm: String, text: String): Boolean {
-        // "Noida" select ho to "Greater Noida" ke order isse match na ho
-        val t = if (cityNorm == "noida") GREATER_NOIDA.replace(text, " ") else text
-        if (cityAliases(cityNorm).any { containsWord(t, it) }) return true
-        return pinMatchesCity(cityNorm, text)
-    }
-
-    private val CITY_PIN_PREFIXES: Map<String, Regex> = mapOf(
-        "delhi" to Regex("(?<![0-9])110\\d{3}(?![0-9])"),
-        "gurugram" to Regex("(?<![0-9])122\\d{3}(?![0-9])"),
-        "greater noida" to Regex("(?<![0-9])20131\\d(?![0-9])"),
-        "noida" to Regex("(?<![0-9])20130\\d(?![0-9])"),
-        "faridabad" to Regex("(?<![0-9])121\\d{3}(?![0-9])"),
-        "ghaziabad" to Regex("(?<![0-9])2010\\d{2}(?![0-9])"),
-        "sonipat" to Regex("(?<![0-9])131\\d{3}(?![0-9])"),
-        "bahadurgarh" to Regex("(?<![0-9])12450\\d(?![0-9])"),
-        "meerut" to Regex("(?<![0-9])250\\d{3}(?![0-9])"),
-    )
-
-    private fun pinMatchesCity(cityNorm: String, text: String): Boolean {
-        val re = CITY_PIN_PREFIXES[cityNorm] ?: return false
-        return re.containsMatchIn(text)
-    }
-
-    private fun mentionsOtherKnownCity(targetCityNorm: String, text: String): Boolean {
-        for (cityKey in CITY_ALIASES.keys) {
-            if (cityKey == targetCityNorm) continue
-            // Greater Noida already handled inside cityMatches("noida")
-            if (targetCityNorm == "greater noida" && cityKey == "noida") continue
-            if (cityMatches(cityKey, text)) return true
-        }
-        return false
     }
 
     private fun verifiedCityKeysNorm(context: Context): Set<String> {
@@ -599,39 +856,10 @@ object AreaPrefs {
     }
 
     private fun isVerifiedCityKey(context: Context, cityNorm: String): Boolean {
-        if (isZone(cityNorm)) return true
+        if (cityNorm.startsWith(ZONE_PREFIX)) return true
         if (CITY_ALIASES.containsKey(cityNorm)) return true
         return cityNorm in verifiedCityKeysNorm(context)
     }
-
-    private fun localityMatches(text: String, locality: String): Boolean {
-        val loc = normalize(locality)
-        if (loc.isEmpty()) return false
-        if (containsWord(text, loc)) return true
-        // "Rohini Sector 5" jaisa naam: address me "Sector 5, Rohini" bhi ho sakta hai
-        val m = SECTOR_SPLIT.find(loc)
-        if (m != null) {
-            val part1 = m.groupValues[1]
-            val part2 = m.groupValues[2]
-            if (containsWord(text, part1) && containsWord(text, part2)) return true
-            val secShort = part2.replaceFirst("sector ", "sec ")
-            if (containsWord(text, part1) && containsWord(text, secShort)) return true
-        }
-        val secM = SEC_ABBREV.find(loc)
-        if (secM != null && containsWord(text, "sec ${secM.groupValues[1]}")) return true
-        val phM = PHASE_ABBREV.find(loc)
-        if (phM != null && containsWord(text, "${phM.groupValues[1]} ph ${phM.groupValues[2]}")) return true
-        return false
-    }
-
-    // ---------- Delhi ke zone: "Delhi - South" jaise naam ----------
-
-    private const val ZONE_PREFIX = "delhi - "
-    private val PIN_RE = Regex("(?<![0-9])(110\\d{3})(?![0-9])")
-    @Volatile private var zoneNamesCache: Map<String, List<String>>? = null
-    @Volatile private var zonePinsCache: Map<String, Set<String>>? = null
-
-    private fun isZone(cityNorm: String): Boolean = cityNorm.startsWith(ZONE_PREFIX)
 
     private fun zoneNames(context: Context, zoneNorm: String): List<String> {
         var m = zoneNamesCache
@@ -654,88 +882,6 @@ object AreaPrefs {
         return m[zoneNorm].orEmpty()
     }
 
-    /** "All Delhi - South": us zone ki koi bhi jagah ya pincode text me mile. */
-    private fun zoneAnyMatch(context: Context, zoneNorm: String, text: String): Boolean {
-        if (zoneNames(context, zoneNorm).any { localityMatches(text, it) }) return true
-        val pins = zonePins(context, zoneNorm)
-        return pins.isNotEmpty() && PIN_RE.findAll(text).any { it.value in pins }
-    }
-
-    private fun selectionsMatchText(
-        context: Context,
-        selections: Map<String, Set<String>>,
-        normalizedText: String,
-        fullNormalizedText: String = normalizedText
-    ): Boolean {
-        val customFolders by lazy { getCustomLocalities(context) }
-
-        for ((city, localities) in selections) {
-            val cityNorm = normalize(city)
-            if (cityNorm.isEmpty()) continue
-
-            // User ka banaya hua Custom Folder: folder ka naam screen par nahi hota,
-            // isliye uske andar ki jagahon ke naam se seedha match karo!
-            if (!isVerifiedCityKey(context, cityNorm)) {
-                val folderLocs = if (localities.contains(ALL_MARKER)) {
-                    customFolders[city].orEmpty()
-                } else {
-                    localities.toList()
-                }
-                if (folderLocs.any { localityMatches(normalizedText, it) }) return true
-                continue
-            }
-
-            val zone = isZone(cityNorm)
-            val targetCity = if (zone) "delhi" else cityNorm
-            val cityMatched = cityMatches(targetCity, normalizedText)
-
-            // "All <city>" = sirf city ka naam milna kaafi. "All <zone>" = zone ki koi jagah/pincode bhi mile.
-            if (localities.contains(ALL_MARKER)) {
-                if (cityMatched) {
-                    if (!zone) return true
-                    if (zoneAnyMatch(context, cityNorm, normalizedText)) return true
-                    continue
-                }
-                if (zone && !mentionsOtherKnownCity("delhi", normalizedText) &&
-                    zoneAnyMatch(context, cityNorm, normalizedText)
-                ) {
-                    return true
-                }
-                continue
-            }
-
-            // Agar segment me koi doosri city likhi hai to galti se match mat karo
-            val otherCityInSegment = !cityMatched && mentionsOtherKnownCity(targetCity, normalizedText)
-            if (otherCityInSegment) continue
-
-            val fullCardCityMatched = cityMatched || cityMatches(targetCity, fullNormalizedText)
-            for (locality in localities) {
-                val locNorm = normalize(locality)
-                val generic = GENERIC_LOCALITY_RE.matches(locNorm)
-                if ((cityMatched || !generic || fullCardCityMatched) &&
-                    localityMatches(normalizedText, locality)
-                ) {
-                    return true
-                }
-            }
-        }
-        return false
-    }
-
-    // City ke alternate/purane naam jo delivery apps ke order screen par aa sakte hain.
-    // Key hamesha normalize() kiya hua (lowercase) hona chahiye.
-    private val CITY_ALIASES: Map<String, List<String>> = mapOf(
-        "gurugram" to listOf("gurugram", "gurgaon", "ggn"),
-        "delhi" to listOf("delhi", "new delhi", "ncr"),
-        "greater noida" to listOf("greater noida", "gr. noida", "gr noida", "greaternoida"),
-        "noida" to listOf("noida", "new okhla", "noida extension"),
-        "ghaziabad" to listOf("ghaziabad", "gzb"),
-        "faridabad" to listOf("faridabad", "fbd"),
-        "sonipat" to listOf("sonipat", "sonepat"),
-        "bahadurgarh" to listOf("bahadurgarh", "bahadurgadh"),
-        "meerut" to listOf("meerut", "merath"),
-    )
-
     private fun cityAliases(normalizedCity: String): List<String> =
         CITY_ALIASES[normalizedCity] ?: listOf(normalizedCity)
 
@@ -756,13 +902,9 @@ object AreaPrefs {
                 inSpace = false
             }
         }
-        if (sb.isNotEmpty() && sb[sb.length - 1] == ' ') {
-            sb.setLength(sb.length - 1)
-        }
+        if (sb.isNotEmpty() && sb[sb.length - 1] == ' ') sb.setLength(sb.length - 1)
         return sb.toString()
     }
-
-    // ---------- internal JSON helpers ----------
 
     private fun prefs(context: Context) =
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -778,7 +920,8 @@ object AreaPrefs {
                 for (i in 0 until arr.length()) set.add(arr.getString(i))
                 result[city] = set
             }
-        } catch (_: Exception) { }
+        } catch (_: Exception) {
+        }
         return result
     }
 

@@ -58,6 +58,15 @@ object PermissionManager {
         }
     }
 
+    /** Net-Off VPN permission check (true = already granted). */
+    fun isVpnPermissionGranted(context: Context): Boolean {
+        return try {
+            android.net.VpnService.prepare(context) == null
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     /**
      * Floating Bubble service abhi chal rahi hai ya nahi - service khud is flag ko
      * onCreate/onDestroy me set/clear karti hai.

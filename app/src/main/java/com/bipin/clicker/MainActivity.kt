@@ -1,16 +1,19 @@
-// ===== REPLACE (purani file hatao, ye daalo) =====
-// Yaha rakho: app/src/main/java/com/bipin/clicker/MainActivity.kt
 package com.bipin.clicker
 
 import android.Manifest
+import android.app.Activity
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.ColorStateList
 import android.graphics.Color
+import android.net.VpnService
 import android.os.Build
 import android.os.Bundle
 import android.view.View
 import android.widget.Toast
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
@@ -21,18 +24,33 @@ class MainActivity : AppCompatActivity() {
     private lateinit var binding: ActivityMainBinding
     private var lastResumeSyncAt = 0L
     private var lastBubbleStartAt = 0L
+    private var advancedExpanded = false
+
+    private val vpnPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            NetPulseVpnService.warmStart(this)
+            val ok = NetPulseVpnService.pulse(this, 1000L, "TEST")
+            Toast.makeText(
+                this,
+                if (ok) "TEST 1s Net-Off chalu!" else "Error: ${NetPulseVpnService.lastError}",
+                Toast.LENGTH_SHORT
+            ).show()
+        } else {
+            Toast.makeText(this, "VPN permission nahi mili", Toast.LENGTH_SHORT).show()
+        }
+        refreshNetOffCard()
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         LicenseManager.markOwnUiOpening(2200L)
         super.onCreate(savedInstanceState)
-        if (UpdateManager.enforceKillSwitchIfNeeded(this, this)) {
-            return
-        }
+        if (UpdateManager.enforceKillSwitchIfNeeded(this, this)) return
         if (UpdateManager.showBlockedNow(this)) {
             finish()
             return
         }
-        // APPROVAL: bina approval ke app ki asli screen nahi khulegi
         if (!LicenseManager.isActive(this)) {
             startActivity(Intent(this, LicenseActivity::class.java))
             finish()
@@ -41,30 +59,31 @@ class MainActivity : AppCompatActivity() {
         binding = ActivityMainBinding.inflate(layoutInflater)
         setContentView(binding.root)
 
-        // Preload locations.json & regex caches in background taaki Area screen turant khule
         Thread {
-            try {
-                LocationRepository.loadVerifiedCities(applicationContext)
-                LocationRepository.loadZonePins(applicationContext)
-                AreaPrefs.prewarm(applicationContext)
-            } catch (_: Exception) {
-            }
+            runCatching { LocationRepository.loadVerifiedCities(applicationContext) }
+            runCatching { LocationRepository.loadZonePins(applicationContext) }
+            runCatching { AreaPrefs.prewarm(applicationContext) }
+            runCatching { NetOffPrefs.prewarm(applicationContext) }
         }.start()
 
         requestNotificationPermissionIfNeeded()
 
         binding.btnStartStop.setOnClickListener { toggleStartStop() }
-
         binding.btnPermissions.setOnClickListener {
             startActivity(Intent(this, PermissionSetupActivity::class.java))
         }
-
+        binding.btnLicense.setOnClickListener {
+            startActivity(Intent(this, LicenseActivity::class.java))
+        }
+        binding.btnUpdate.setOnClickListener {
+            startActivity(Intent(this, UpdateActivity::class.java))
+        }
         binding.btnSetArea.setOnClickListener {
             if (!PermissionManager.isEverythingReady(this)) {
                 val missing = PermissionManager.missingSettingsList(this).joinToString(", ")
                 Toast.makeText(
                     this,
-                    "Pehle sabhi settings ON karein ($missing), tabhi Location set hogi",
+                    "Pehle sabhi settings ON karein ($missing)",
                     Toast.LENGTH_LONG
                 ).show()
                 startActivity(Intent(this, PermissionSetupActivity::class.java))
@@ -72,9 +91,7 @@ class MainActivity : AppCompatActivity() {
             }
             startActivity(Intent(this, AreaPreferenceActivity::class.java))
         }
-
         binding.btnFloatingBubble.setOnClickListener { toggleFloatingBubble() }
-
         binding.btnSwipeZone.setOnClickListener { openSwipeZoneEditor() }
         binding.btnSwipeZone.setOnLongClickListener {
             autoFixSwipeZone()
@@ -84,16 +101,70 @@ class MainActivity : AppCompatActivity() {
             LicenseManager.openWhatsAppSupport(this, isHelp = true)
         }
 
-        // Har phone ki screen ke hisab se Swipe Zone khud-ba-khud set kar lo
-        SwipeZone.ensureAutoCalibrated(this)
+        // Net-Off (VPN) card controls
+        binding.swNetOffEnabled.setOnCheckedChangeListener { _, checked ->
+            NetOffPrefs.setEnabled(this, checked)
+            if (checked && VpnService.prepare(this) == null) {
+                NetPulseVpnService.warmStart(this)
+            }
+            refreshNetOffCard()
+        }
+        binding.swNonMatchNetOff.setOnCheckedChangeListener { _, checked ->
+            NetOffPrefs.setTriggerOnNonMatch(this, checked)
+        }
+        binding.btnModeAll.setOnClickListener {
+            NetOffPrefs.setMode(this, NetOffPrefs.MODE_ALL)
+            refreshNetOffCard()
+        }
+        binding.btnModeSelected.setOnClickListener {
+            NetOffPrefs.setMode(this, NetOffPrefs.MODE_SELECTED)
+            refreshNetOffCard()
+        }
+        binding.btnPickApps.setOnClickListener { showAppPickerDialog() }
 
-        // Purane Android (11 se neeche) par sirf OCR backup band hota hai; asli (tez,
-        // screenshot-wala-nahi) tareeka har Android version par chalta hai.
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
-            binding.tvWarn.visibility = View.VISIBLE
-            binding.tvWarn.text = "Is phone me Android ${Build.VERSION.RELEASE} hai. " +
-                "Asli (tez) order-detect tareeka yahan bhi chalega; sirf OCR wala backup " +
-                "(Android 11+ ka) is phone par kaam nahi karega."
+        binding.btnT05.setOnClickListener { setNetOffDuration(500L) }
+        binding.btnT10.setOnClickListener { setNetOffDuration(1000L) }
+        binding.btnT15.setOnClickListener { setNetOffDuration(1500L) }
+        binding.btnT20.setOnClickListener { setNetOffDuration(2000L) }
+        binding.btnT30.setOnClickListener { setNetOffDuration(3000L) }
+
+        binding.btnTestNetOff.setOnClickListener { triggerTestNetOff() }
+
+        // Advanced collapsible
+        binding.btnToggleAdvanced.setOnClickListener {
+            advancedExpanded = !advancedExpanded
+            binding.advancedContainer.visibility = if (advancedExpanded) View.VISIBLE else View.GONE
+            binding.btnToggleAdvanced.text = if (advancedExpanded) "Advanced Settings \u25B4" else "Advanced Settings \u25BE"
+        }
+        binding.swDebugOverlay.isChecked = NetOffPrefs.isDebugOverlayEnabled(this)
+        binding.swDebugOverlay.setOnCheckedChangeListener { _, checked ->
+            NetOffPrefs.setDebugOverlayEnabled(this, checked)
+            Toast.makeText(
+                this,
+                if (checked) "Debug overlay ON" else "Debug overlay OFF",
+                Toast.LENGTH_SHORT
+            ).show()
+        }
+        binding.swSoundEnabled.isChecked = NetOffPrefs.isSoundEnabled(this)
+        binding.swSoundEnabled.setOnCheckedChangeListener { _, checked ->
+            NetOffPrefs.setSoundEnabled(this, checked)
+        }
+        binding.btnTestSwipe.setOnClickListener {
+            val svc = OrderWatcherService.instance
+            if (svc == null) {
+                Toast.makeText(this, "Pehle Accessibility Service ON karein", Toast.LENGTH_SHORT).show()
+            } else {
+                val ok = svc.testSwipeNow()
+                Toast.makeText(this, if (ok) "Test swipe bheja!" else "Swipe failed", Toast.LENGTH_SHORT).show()
+            }
+        }
+        binding.btnTestSound.setOnClickListener {
+            SoundPlayer.playOrderSound(this, force = true)
+        }
+
+        SwipeZone.ensureAutoCalibrated(this)
+        if (NetOffPrefs.isEnabled(this) && VpnService.prepare(this) == null) {
+            NetPulseVpnService.warmStart(this)
         }
     }
 
@@ -101,12 +172,8 @@ class MainActivity : AppCompatActivity() {
         LicenseManager.markOwnUiOpening(1800L)
         super.onResume()
         if (!::binding.isInitialized) return
-        if (UpdateManager.enforceKillSwitchIfNeeded(this, this)) {
-            return
-        }
-        if (UpdateManager.showBlockedNow(this)) {
-            return
-        }
+        if (UpdateManager.enforceKillSwitchIfNeeded(this, this)) return
+        if (UpdateManager.showBlockedNow(this)) return
         if (!LicenseManager.isActive(this)) {
             startActivity(Intent(this, LicenseActivity::class.java))
             finish()
@@ -116,7 +183,6 @@ class MainActivity : AppCompatActivity() {
         val allReady = PermissionManager.isEverythingReady(this)
         val runningNow = allReady && !AreaPrefs.isPaused(this)
         val now = System.currentTimeMillis()
-        // Always fast-check GitHub update.txt on resume
         UpdateManager.checkAndPrompt(this) {
             if (!isFinishing && !isDestroyed && UpdateManager.isBlocked(this)) {
                 UpdateManager.showBlockedNow(this)
@@ -141,6 +207,115 @@ class MainActivity : AppCompatActivity() {
         runCatching { SwipeZone.ensureAutoCalibrated(this) }
         ensureAutoFloatingBubble()
         runCatching { refreshStatus() }
+        runCatching { refreshNetOffCard() }
+    }
+
+    private fun setNetOffDuration(ms: Long) {
+        NetOffPrefs.setDurationMs(this, ms)
+        refreshNetOffCard()
+    }
+
+    private fun triggerTestNetOff() {
+        val prep = VpnService.prepare(this)
+        if (prep != null) {
+            vpnPermissionLauncher.launch(prep)
+            return
+        }
+        NetPulseVpnService.warmStart(this)
+        val ok = NetPulseVpnService.pulse(this, 1000L, "TEST")
+        Toast.makeText(
+            this,
+            if (ok) "1s Net-Off chalu — phone internet abhi restore hoga" else "Error: ${NetPulseVpnService.lastError}",
+            Toast.LENGTH_SHORT
+        ).show()
+        refreshNetOffCard()
+    }
+
+    private fun showAppPickerDialog() {
+        val pm = packageManager
+        val installed = try {
+            pm.getInstalledApplications(PackageManager.GET_META_DATA)
+                .filter { it.packageName != packageName }
+                .map { app ->
+                    val label = runCatching { pm.getApplicationLabel(app).toString() }.getOrDefault(app.packageName)
+                    label to app.packageName
+                }
+                .sortedWith(
+                    compareByDescending<Pair<String, String>> {
+                        it.second in NetOffPrefs.DEFAULT_TARGET_PACKAGES
+                    }.thenBy { it.first.lowercase() }
+                )
+        } catch (_: Exception) {
+            NetOffPrefs.DEFAULT_TARGET_PACKAGES.map { it to it }
+        }
+
+        val currentSelected = NetOffPrefs.getSelectedPackages(this).toMutableSet()
+        val labels = installed.map { "${it.first}\n(${it.second})" }.toTypedArray()
+        val checked = BooleanArray(installed.size) { i -> installed[i].second in currentSelected }
+
+        AlertDialog.Builder(this)
+            .setTitle("Net-Off ke liye Apps chunein")
+            .setMultiChoiceItems(labels, checked) { _, which, isChecked ->
+                val pkg = installed[which].second
+                if (isChecked) currentSelected.add(pkg) else currentSelected.remove(pkg)
+            }
+            .setPositiveButton("Save") { _, _ ->
+                NetOffPrefs.setSelectedPackages(this, currentSelected)
+                refreshNetOffCard()
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun refreshNetOffCard() {
+        val enabled = NetOffPrefs.isEnabled(this)
+        val mode = NetOffPrefs.getMode(this)
+        val dur = NetOffPrefs.getDurationMs(this)
+        val selectedCount = NetOffPrefs.getSelectedPackages(this).size
+        val vpnReady = VpnService.prepare(this) == null
+        val err = NetPulseVpnService.lastError
+
+        binding.swNetOffEnabled.isChecked = enabled
+        binding.swNonMatchNetOff.isChecked = NetOffPrefs.isTriggerOnNonMatch(this)
+
+        val activeAmber = ColorStateList.valueOf(Color.parseColor("#F59E0B"))
+        val idle = ColorStateList.valueOf(Color.parseColor("#1B232C"))
+        binding.btnModeAll.backgroundTintList = if (mode == NetOffPrefs.MODE_ALL) activeAmber else idle
+        binding.btnModeAll.setTextColor(if (mode == NetOffPrefs.MODE_ALL) Color.parseColor("#0A0D10") else Color.WHITE)
+        binding.btnModeSelected.backgroundTintList = if (mode == NetOffPrefs.MODE_SELECTED) activeAmber else idle
+        binding.btnModeSelected.setTextColor(if (mode == NetOffPrefs.MODE_SELECTED) Color.parseColor("#0A0D10") else Color.WHITE)
+
+        binding.btnPickApps.visibility = if (mode == NetOffPrefs.MODE_SELECTED) View.VISIBLE else View.GONE
+        binding.btnPickApps.text = "Apps Chunein ($selectedCount selected)"
+
+        val timerBtns = listOf(
+            binding.btnT05 to 500L,
+            binding.btnT10 to 1000L,
+            binding.btnT15 to 1500L,
+            binding.btnT20 to 2000L,
+            binding.btnT30 to 3000L
+        )
+        for ((btn, ms) in timerBtns) {
+            val active = dur == ms
+            btn.backgroundTintList = if (active) activeAmber else idle
+            btn.setTextColor(if (active) Color.parseColor("#0A0D10") else Color.WHITE)
+        }
+
+        binding.tvNetOffError.text = when {
+            err.isNotBlank() -> "Error: $err"
+            !vpnReady -> "VPN permission baaki hai (TEST 1S NET-OFF dabakar allow karein)"
+            NetPulseVpnService.instance != null -> "Status: Warm & ready (${dur / 1000.0}s off-duration)"
+            else -> "Status: Idle (${dur / 1000.0}s off-duration)"
+        }
+        binding.tvNetOffError.setTextColor(
+            Color.parseColor(
+                when {
+                    err.isNotBlank() -> "#EF4444"
+                    !vpnReady -> "#F59E0B"
+                    else -> "#10B981"
+                }
+            )
+        )
     }
 
     private fun applyWarnAndBroadcast() {
@@ -150,9 +325,7 @@ class MainActivity : AppCompatActivity() {
             binding.tvWarn.text = "Notice: $broadcast"
         } else if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
             binding.tvWarn.visibility = View.VISIBLE
-            binding.tvWarn.text = "Is phone me Android ${Build.VERSION.RELEASE} hai. " +
-                "Asli (tez) order-detect tareeka yahan bhi chalega; sirf OCR wala backup " +
-                "(Android 11+ ka) is phone par kaam nahi karega."
+            binding.tvWarn.text = "Android ${Build.VERSION.RELEASE}: Fast Accessibility tree ON, OCR fallback Android 11+ ke liye hai."
         } else {
             binding.tvWarn.visibility = View.GONE
         }
@@ -167,9 +340,6 @@ class MainActivity : AppCompatActivity() {
         lastBubbleStartAt = now
         try {
             ContextCompat.startForegroundService(this, Intent(this, FloatingBubbleService::class.java))
-            binding.root.postDelayed({
-                if (!isFinishing && !isDestroyed) runCatching { refreshStatus() }
-            }, 350L)
         } catch (_: Exception) {
         }
     }
@@ -179,15 +349,10 @@ class MainActivity : AppCompatActivity() {
             Toast.makeText(this, "Pehle naya update install karein!", Toast.LENGTH_LONG).show()
             return
         }
-        UpdateManager.checkAndPrompt(this)
         if (!PermissionManager.isEverythingReady(this)) {
             AreaPrefs.setPaused(this, true)
             val missing = PermissionManager.missingSettingsList(this).joinToString(", ")
-            Toast.makeText(
-                this,
-                "Pehle sabhi settings ON karein ($missing), tabhi app ON hoga",
-                Toast.LENGTH_LONG
-            ).show()
+            Toast.makeText(this, "Pehle sabhi settings ON karein ($missing)", Toast.LENGTH_LONG).show()
             startActivity(Intent(this, PermissionSetupActivity::class.java))
             refreshStatus()
             return
@@ -201,22 +366,21 @@ class MainActivity : AppCompatActivity() {
         } else {
             AreaPrefs.setBubbleManuallyOff(this, false)
             ensureAutoFloatingBubble()
+            if (NetOffPrefs.isEnabled(this) && VpnService.prepare(this) == null) {
+                NetPulseVpnService.warmStart(this)
+            }
         }
         refreshStatus()
         Toast.makeText(
             this,
-            if (nowPaused) "Auto-Accept STOP kar diya" else "Auto-Accept START kar diya",
+            if (nowPaused) "Auto-Accept PAUSED" else "Auto-Accept READY",
             Toast.LENGTH_SHORT
         ).show()
     }
 
     private fun openSwipeZoneEditor() {
         if (!PermissionManager.isEverythingReady(this)) {
-            Toast.makeText(
-                this,
-                "Pehle sabhi settings ON karein",
-                Toast.LENGTH_LONG
-            ).show()
+            Toast.makeText(this, "Pehle sabhi settings ON karein", Toast.LENGTH_LONG).show()
             startActivity(Intent(this, PermissionSetupActivity::class.java))
             return
         }
@@ -224,45 +388,19 @@ class MainActivity : AppCompatActivity() {
         SwipeZone.openEditor(this) {
             runCatching { refreshStatus() }
         }
-        Toast.makeText(
-            this,
-            "Green line ko drag karke 'Accept' slider par rakhein aur SAVE dabaye (ya AUTO FIX karein)",
-            Toast.LENGTH_LONG
-        ).show()
     }
 
     private fun autoFixSwipeZone() {
-        if (!PermissionManager.isEverythingReady(this)) {
-            Toast.makeText(
-                this,
-                "Pehle sabhi settings ON karein",
-                Toast.LENGTH_LONG
-            ).show()
-            startActivity(Intent(this, PermissionSetupActivity::class.java))
-            return
-        }
+        if (!PermissionManager.isEverythingReady(this)) return
         SwipeZone.autoCalibrateAndSave(this)
         val (w, h) = SwipeZone.getScreenDimensions(this)
-        try {
-            SwipeIndicator.animateSwipe(140L)
-        } catch (_: Exception) {
-        }
+        runCatching { SwipeIndicator.animateSwipe(140L) }
         refreshStatus()
-        Toast.makeText(
-            this,
-            "Swipe Zone is phone (${w}x${h}) par auto-fix ho gaya! Manual drag ke liye SWIPE ZONE tap karein.",
-            Toast.LENGTH_LONG
-        ).show()
+        Toast.makeText(this, "Swipe Zone auto-fix (${w}x${h})", Toast.LENGTH_SHORT).show()
     }
 
     private fun toggleFloatingBubble() {
         if (!PermissionManager.isEverythingReady(this)) {
-            val missing = PermissionManager.missingSettingsList(this).joinToString(", ")
-            Toast.makeText(
-                this,
-                "Pehle sabhi settings ON karein ($missing)",
-                Toast.LENGTH_LONG
-            ).show()
             startActivity(Intent(this, PermissionSetupActivity::class.java))
             return
         }
@@ -275,7 +413,7 @@ class MainActivity : AppCompatActivity() {
                 ContextCompat.startForegroundService(this, Intent(this, FloatingBubbleService::class.java))
             }
         } catch (e: Exception) {
-            Toast.makeText(this, "Bubble start nahi ho paya: ${e.message}", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "Bubble error: ${e.message}", Toast.LENGTH_SHORT).show()
         }
         binding.root.postDelayed({ refreshStatus() }, 300)
     }
@@ -301,36 +439,42 @@ class MainActivity : AppCompatActivity() {
         val allReady = accessibilityOn && overlayOn && notifOn && batteryOn
         val bubbleOn = PermissionManager.isFloatingBubbleRunning(this)
 
-        // Jab tak sabhi settings ON na hon, app aur bubble OFF hi rahenge
-        if (!allReady) {
-            if (!AreaPrefs.isPaused(this)) {
-                AreaPrefs.setPaused(this, true)
-            }
-            if (bubbleOn) {
-                runCatching { stopService(Intent(this, FloatingBubbleService::class.java)) }
-            }
+        if (!allReady && !AreaPrefs.isPaused(this)) {
+            AreaPrefs.setPaused(this, true)
         }
         val paused = AreaPrefs.isPaused(this)
+        val running = allReady && !paused
 
-        binding.statusAccessibility.text =
-            if (accessibilityOn) "\u2705 Accessibility Service: ON" else "\u274C Accessibility Service: OFF"
-        binding.statusOverlay.text =
-            if (overlayOn) "\u2705 Overlay Permission: ON" else "\u274C Overlay Permission: OFF"
+        val liveStatus = getSharedPreferences("clicker_live_status", Context.MODE_PRIVATE)
+            .getString("status", if (running) "READY" else "PAUSED") ?: "PAUSED"
+        val chipLabel = when {
+            !running -> "PAUSED"
+            liveStatus == "ORDER ACCEPTED" -> "ORDER ACCEPTED"
+            liveStatus == "ORDER REJECTED" -> "ORDER REJECTED"
+            else -> "READY"
+        }
+        binding.statusChip.text = chipLabel
+        binding.statusChip.setBackgroundColor(
+            Color.parseColor(
+                when (chipLabel) {
+                    "READY", "ORDER ACCEPTED" -> "#10B981"
+                    "ORDER REJECTED" -> "#EF4444"
+                    else -> "#334155"
+                }
+            )
+        )
 
         val extraIssues = mutableListOf<String>()
         if (!notifOn) extraIssues.add("\u274C Notification Permission: OFF")
         if (!batteryOn) extraIssues.add("\u274C Battery Unrestricted: OFF")
-        if (extraIssues.isEmpty()) {
-            binding.statusExtraPerms.visibility = View.GONE
-        } else {
-            binding.statusExtraPerms.visibility = View.VISIBLE
-            binding.statusExtraPerms.text = extraIssues.joinToString("\n")
-        }
+        binding.statusExtraPerms.visibility = if (extraIssues.isEmpty()) View.GONE else View.VISIBLE
+        binding.statusExtraPerms.text = extraIssues.joinToString("\n")
 
         val pickup = AreaPrefs.getPickupSelections(this)
         val pickupKeywords = AreaPrefs.getPickupKeywords(this)
         val maxPickupKm = AreaPrefs.getMaxPickupKm(this)
         val drop = AreaPrefs.getDropSelections(this)
+        val rejCount = AreaPrefs.getTotalRejectCount(this)
         val kmLabel = if (maxPickupKm > 0f) {
             if (maxPickupKm % 1f == 0f) "${maxPickupKm.toInt()} km" else "$maxPickupKm km"
         } else ""
@@ -339,50 +483,44 @@ class MainActivity : AppCompatActivity() {
             if (pickup.isNotEmpty()) parts.add("${pickup.size} city set")
             if (pickupKeywords.isNotEmpty()) parts.add("${pickupKeywords.size} khaas naam")
             if (kmLabel.isNotEmpty()) parts.add("<= $kmLabel")
-            val bothLocAndKm = (pickup.isNotEmpty() || pickupKeywords.isNotEmpty()) && kmLabel.isNotEmpty()
             append(
-                when {
-                    parts.isEmpty() -> "Pickup (A): Kahin se bhi (any distance)"
-                    bothLocAndKm -> "Pickup (A): ${parts.joinToString(" + ")} (dono match zaroori)"
-                    else -> "Pickup (A): ${parts.joinToString(" · ")}"
-                }
+                if (parts.isEmpty()) "Pickup (A): koi restriction nahi"
+                else "Pickup (A): ${parts.joinToString(" · ")}"
             )
             append("\n")
-            append(if (drop.isEmpty()) "Drop (A): ABHI SET NAHI HAI (kuch bhi accept nahi hoga)" else "Drop (A): ${drop.size} city set")
+            append(
+                if (drop.isEmpty()) "Drop (A): ABHI SET NAHI HAI (kuch bhi accept nahi hoga)"
+                else "Drop (A): ${drop.size} city set"
+            )
+            append("\n")
+            append("Reject (R): $rejCount")
+            append("\n")
+            append("Last: ${OrderWatcherService.lastDiagnostic}")
         }
 
-        val running = allReady && !paused
-        binding.btnStartStop.text = when {
-            !allReady -> "\u25CB OFF"
-            paused -> "\u25CB OFF"
-            else -> "\u25CF ON"
-        }
+        binding.btnStartStop.text = if (running) "\u25CF ON" else "\u25CB OFF"
         binding.btnStartStop.backgroundTintList =
             ColorStateList.valueOf(Color.parseColor(if (running) "#10B981" else "#EF4444"))
 
-        // Location button lock/unlock state based on all settings
-        binding.btnSetArea.text = if (allReady) "LOCATION\n(ACCEPT)" else "\uD83D\uDD12 LOCATION\n(ACCEPT)"
+        binding.btnSetArea.text = if (allReady) "LOCATION\n(A / R)" else "\uD83D\uDD12 LOCATION\n(A / R)"
         binding.btnSetArea.backgroundTintList =
             ColorStateList.valueOf(Color.parseColor(if (allReady) "#F59E0B" else "#1B232C"))
-        binding.btnSetArea.alpha = if (allReady) 1.0f else 0.75f
-
         binding.btnSwipeZone.backgroundTintList =
             ColorStateList.valueOf(Color.parseColor(if (allReady) "#F59E0B" else "#1B232C"))
-        binding.btnSwipeZone.alpha = if (allReady) 1.0f else 0.75f
 
-        // Sirf dikkat ho tab hi permission wali lines/button dikhao
         binding.statusAccessibility.visibility = if (accessibilityOn) View.GONE else View.VISIBLE
+        binding.statusAccessibility.text = "\u274C Accessibility Service: OFF"
         binding.statusOverlay.visibility = if (overlayOn) View.GONE else View.VISIBLE
-        binding.btnPermissions.visibility = if (allReady) View.GONE else View.VISIBLE
+        binding.statusOverlay.text = "\u274C Overlay Permission: OFF"
 
         binding.btnFloatingBubble.text =
-            if (bubbleOn) "\u2705 Floating Bubble: ON (Auto)" else "Floating Bubble: OFF (ON Karein)"
+            if (bubbleOn) "\u2705 Floating Bubble: ON" else "Floating Bubble: OFF (ON Karein)"
         binding.btnFloatingBubble.backgroundTintList =
             ColorStateList.valueOf(Color.parseColor(if (bubbleOn) "#10B981" else "#F59E0B"))
         binding.btnSwipeZone.text = when {
             !SwipeZone.isSet(this) -> "SWIPE ZONE"
-            SwipeZone.isManualLocked(this) -> "SWIPE ZONE ✅\n(Manual)"
-            else -> "SWIPE ZONE ✅\n(Auto)"
+            SwipeZone.isManualLocked(this) -> "SWIPE ZONE \u2705\n(Manual)"
+            else -> "SWIPE ZONE \u2705\n(Auto)"
         }
     }
 }

@@ -169,7 +169,11 @@ object SwipeZone {
             .putFloat("sx", zone.startX)
             .putFloat("ex", zone.endX)
             .putFloat("y", zone.y)
+            .putFloat("sxPct", zone.startX / w.toFloat().coerceAtLeast(1f))
+            .putFloat("exPct", zone.endX / w.toFloat().coerceAtLeast(1f))
+            .putFloat("yPct", zone.y / h.toFloat().coerceAtLeast(1f))
             .apply()
+        OrderWatcherService.instance?.rebuildCachedGestureIfNeeded()
         return zone
     }
 
@@ -192,7 +196,11 @@ object SwipeZone {
             .putFloat("sx", cleanSx)
             .putFloat("ex", cleanEx)
             .putFloat("y", cleanY)
+            .putFloat("sxPct", cleanSx / maxW.coerceAtLeast(1f))
+            .putFloat("exPct", cleanEx / maxW.coerceAtLeast(1f))
+            .putFloat("yPct", cleanY / maxH.coerceAtLeast(1f))
             .apply()
+        OrderWatcherService.instance?.rebuildCachedGestureIfNeeded()
         return zone
     }
 
@@ -228,7 +236,11 @@ object SwipeZone {
             .putFloat("sx", cleanSx)
             .putFloat("ex", cleanEx)
             .putFloat("y", cleanY)
+            .putFloat("sxPct", cleanSx / w.toFloat().coerceAtLeast(1f))
+            .putFloat("exPct", cleanEx / w.toFloat().coerceAtLeast(1f))
+            .putFloat("yPct", cleanY / h.toFloat().coerceAtLeast(1f))
             .apply()
+        OrderWatcherService.instance?.rebuildCachedGestureIfNeeded()
     }
 
     fun ensureAutoCalibrated(ctx: Context): Zone {

@@ -1,8 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- ===== REPLACE (purani file hatao, ye daalo) =====
-     Yaha rakho: app/src/main/res/layout/activity_main.xml -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
-    xmlns:app="http://schemas.android.com/apk/res-auto"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:orientation="vertical"
@@ -13,160 +10,475 @@
         android:layout_height="0dp"
         android:layout_weight="1">
 
-    <LinearLayout
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:orientation="vertical"
-        android:padding="20dp">
-
-        <TextView
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:text="SWIFTGATE"
-            android:textColor="#FFFFFF"
-            android:textSize="26sp"
-            android:textStyle="bold"
-            android:letterSpacing="0.05"
-            android:paddingBottom="4dp" />
-
-        <TextView
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:text="Location-based Auto-Accept"
-            android:textColor="#8A99A8"
-            android:textSize="13sp"
-            android:paddingBottom="20dp" />
-
-        <TextView
-            android:id="@+id/statusAccessibility"
-            android:visibility="gone"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:textColor="#FFFFFF"
-            android:textSize="14sp"
-            android:paddingBottom="6dp" />
-
-        <TextView
-            android:id="@+id/statusOverlay"
-            android:visibility="gone"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:textColor="#FFFFFF"
-            android:textSize="14sp"
-            android:paddingBottom="6dp" />
-
-        <TextView
-            android:id="@+id/statusExtraPerms"
-            android:visibility="gone"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:textColor="#FFFFFF"
-            android:textSize="14sp"
-            android:paddingBottom="14dp" />
-
-        <TextView
-            android:id="@+id/tvWarn"
-            android:visibility="gone"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:textColor="#F59E0B"
-            android:textSize="14sp"
-            android:paddingBottom="12dp" />
-
-        <TextView
-            android:id="@+id/statusRules"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:textColor="#CBD5E1"
-            android:textSize="13sp"
-            android:background="@drawable/bg_card"
-            android:padding="12dp" />
-
-        <!-- ON/OFF | LOCATION | SWIPE ZONE : teeno ek hi line me -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="20dp"
-            android:orientation="horizontal">
+            android:orientation="vertical"
+            android:padding="18dp">
 
-            <Button
-                android:id="@+id/btnStartStop"
-                android:layout_width="0dp"
-                android:layout_height="72dp"
-                android:layout_weight="1"
-                android:layout_marginEnd="4dp"
-                android:insetTop="0dp"
-                android:insetBottom="0dp"
-                android:paddingLeft="2dp"
-                android:paddingRight="2dp"
-                android:maxLines="2"
-                android:backgroundTint="#10B981"
+            <!-- Header + Live Status Chip -->
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="horizontal"
+                android:gravity="center_vertical"
+                android:paddingBottom="10dp">
+
+                <LinearLayout
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:orientation="vertical">
+
+                    <TextView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="SWIFTGATE"
+                        android:textColor="#FFFFFF"
+                        android:textSize="24sp"
+                        android:textStyle="bold"
+                        android:letterSpacing="0.05" />
+
+                    <TextView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="Ultra-fast Porter Auto-Accept"
+                        android:textColor="#8A99A8"
+                        android:textSize="12sp" />
+                </LinearLayout>
+
+                <TextView
+                    android:id="@+id/statusChip"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="PAUSED"
+                    android:textColor="#FFFFFF"
+                    android:textSize="11sp"
+                    android:textStyle="bold"
+                    android:paddingLeft="12dp"
+                    android:paddingRight="12dp"
+                    android:paddingTop="6dp"
+                    android:paddingBottom="6dp"
+                    android:background="#334155" />
+            </LinearLayout>
+
+            <TextView
+                android:id="@+id/statusAccessibility"
+                android:visibility="gone"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
                 android:textColor="#FFFFFF"
-                android:textStyle="bold"
                 android:textSize="13sp"
-                android:text="ON" />
+                android:paddingBottom="4dp" />
+
+            <TextView
+                android:id="@+id/statusOverlay"
+                android:visibility="gone"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:textColor="#FFFFFF"
+                android:textSize="13sp"
+                android:paddingBottom="4dp" />
+
+            <TextView
+                android:id="@+id/statusExtraPerms"
+                android:visibility="gone"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:textColor="#FFFFFF"
+                android:textSize="13sp"
+                android:paddingBottom="8dp" />
+
+            <TextView
+                android:id="@+id/tvWarn"
+                android:visibility="gone"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:textColor="#F59E0B"
+                android:textSize="13sp"
+                android:paddingBottom="10dp" />
+
+            <!-- Rules Summary Card -->
+            <TextView
+                android:id="@+id/statusRules"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:textColor="#CBD5E1"
+                android:textSize="13sp"
+                android:lineSpacingExtra="3dp"
+                android:background="@drawable/bg_card"
+                android:padding="12dp" />
+
+            <!-- Main Row: ON/OFF | LOCATION (A/R) | SWIPE ZONE -->
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="14dp"
+                android:orientation="horizontal">
+
+                <Button
+                    android:id="@+id/btnStartStop"
+                    android:layout_width="0dp"
+                    android:layout_height="72dp"
+                    android:layout_weight="1"
+                    android:layout_marginEnd="4dp"
+                    android:insetTop="0dp"
+                    android:insetBottom="0dp"
+                    android:backgroundTint="#EF4444"
+                    android:textColor="#FFFFFF"
+                    android:textStyle="bold"
+                    android:textSize="13sp"
+                    android:text="OFF" />
+
+                <Button
+                    android:id="@+id/btnSetArea"
+                    android:layout_width="0dp"
+                    android:layout_height="72dp"
+                    android:layout_weight="1"
+                    android:layout_marginStart="4dp"
+                    android:layout_marginEnd="4dp"
+                    android:insetTop="0dp"
+                    android:insetBottom="0dp"
+                    android:maxLines="2"
+                    android:textStyle="bold"
+                    android:textSize="12sp"
+                    android:text="LOCATION\n(A / R)" />
+
+                <Button
+                    android:id="@+id/btnSwipeZone"
+                    android:layout_width="0dp"
+                    android:layout_height="72dp"
+                    android:layout_weight="1"
+                    android:layout_marginStart="4dp"
+                    android:insetTop="0dp"
+                    android:insetBottom="0dp"
+                    android:maxLines="2"
+                    android:textStyle="bold"
+                    android:textSize="12sp"
+                    android:text="SWIPE ZONE" />
+            </LinearLayout>
+
+            <!-- Secondary Navigation Row: Permissions | License | Update -->
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="10dp"
+                android:orientation="horizontal">
+
+                <Button
+                    android:id="@+id/btnPermissions"
+                    android:layout_width="0dp"
+                    android:layout_height="46dp"
+                    android:layout_weight="1"
+                    android:layout_marginEnd="4dp"
+                    android:backgroundTint="#1B232C"
+                    android:textColor="#F59E0B"
+                    android:textSize="11sp"
+                    android:text="Permissions" />
+
+                <Button
+                    android:id="@+id/btnLicense"
+                    android:layout_width="0dp"
+                    android:layout_height="46dp"
+                    android:layout_weight="1"
+                    android:layout_marginStart="4dp"
+                    android:layout_marginEnd="4dp"
+                    android:backgroundTint="#1B232C"
+                    android:textColor="#CBD5E1"
+                    android:textSize="11sp"
+                    android:text="License" />
+
+                <Button
+                    android:id="@+id/btnUpdate"
+                    android:layout_width="0dp"
+                    android:layout_height="46dp"
+                    android:layout_weight="1"
+                    android:layout_marginStart="4dp"
+                    android:backgroundTint="#1B232C"
+                    android:textColor="#CBD5E1"
+                    android:textSize="11sp"
+                    android:text="Update" />
+            </LinearLayout>
 
             <Button
-                android:id="@+id/btnSetArea"
-                android:layout_width="0dp"
-                android:layout_height="72dp"
-                android:layout_weight="1"
-                android:layout_marginStart="4dp"
-                android:layout_marginEnd="4dp"
-                android:insetTop="0dp"
-                android:insetBottom="0dp"
-                android:paddingLeft="2dp"
-                android:paddingRight="2dp"
-                android:maxLines="2"
+                android:id="@+id/btnFloatingBubble"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="10dp"
                 android:textStyle="bold"
-                android:textSize="13sp"
-                android:text="LOCATION\n(ACCEPT)" />
+                android:text="Floating Bubble: OFF" />
+
+            <!-- Net-Off (VPN) Card -->
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="14dp"
+                android:orientation="vertical"
+                android:background="@drawable/bg_card"
+                android:padding="14dp">
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="horizontal"
+                    android:gravity="center_vertical">
+
+                    <TextView
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:text="AUTO NET-OFF (VPN)"
+                        android:textColor="#FFFFFF"
+                        android:textStyle="bold"
+                        android:textSize="14sp" />
+
+                    <Switch
+                        android:id="@+id/swNetOffEnabled"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content" />
+                </LinearLayout>
+
+                <TextView
+                    android:id="@+id/tvNetOffError"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:textColor="#F59E0B"
+                    android:textSize="11sp"
+                    android:paddingTop="4dp"
+                    android:text="Status: Warm ready" />
+
+                <!-- Mode Selector -->
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="10dp"
+                    android:orientation="horizontal">
+
+                    <Button
+                        android:id="@+id/btnModeAll"
+                        android:layout_width="0dp"
+                        android:layout_height="40dp"
+                        android:layout_weight="1"
+                        android:layout_marginEnd="4dp"
+                        android:textSize="11sp"
+                        android:text="POORA PHONE" />
+
+                    <Button
+                        android:id="@+id/btnModeSelected"
+                        android:layout_width="0dp"
+                        android:layout_height="40dp"
+                        android:layout_weight="1"
+                        android:layout_marginStart="4dp"
+                        android:textSize="11sp"
+                        android:text="CHUNE HUE APKS" />
+                </LinearLayout>
+
+                <Button
+                    android:id="@+id/btnPickApps"
+                    android:layout_width="match_parent"
+                    android:layout_height="40dp"
+                    android:layout_marginTop="6dp"
+                    android:backgroundTint="#1B232C"
+                    android:textColor="#CBD5E1"
+                    android:textSize="12sp"
+                    android:text="Apps Chunein (Porter Driver + Customer)" />
+
+                <!-- Timer chips: 0.5s, 1s, 1.5s, 2s, 3s -->
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="10dp"
+                    android:orientation="horizontal">
+
+                    <Button
+                        android:id="@+id/btnT05"
+                        android:layout_width="0dp"
+                        android:layout_height="38dp"
+                        android:layout_weight="1"
+                        android:layout_marginEnd="2dp"
+                        android:paddingLeft="2dp"
+                        android:paddingRight="2dp"
+                        android:textSize="11sp"
+                        android:text="0.5s" />
+
+                    <Button
+                        android:id="@+id/btnT10"
+                        android:layout_width="0dp"
+                        android:layout_height="38dp"
+                        android:layout_weight="1"
+                        android:layout_marginStart="2dp"
+                        android:layout_marginEnd="2dp"
+                        android:paddingLeft="2dp"
+                        android:paddingRight="2dp"
+                        android:textSize="11sp"
+                        android:text="1s" />
+
+                    <Button
+                        android:id="@+id/btnT15"
+                        android:layout_width="0dp"
+                        android:layout_height="38dp"
+                        android:layout_weight="1"
+                        android:layout_marginStart="2dp"
+                        android:layout_marginEnd="2dp"
+                        android:paddingLeft="2dp"
+                        android:paddingRight="2dp"
+                        android:textSize="11sp"
+                        android:text="1.5s" />
+
+                    <Button
+                        android:id="@+id/btnT20"
+                        android:layout_width="0dp"
+                        android:layout_height="38dp"
+                        android:layout_weight="1"
+                        android:layout_marginStart="2dp"
+                        android:layout_marginEnd="2dp"
+                        android:paddingLeft="2dp"
+                        android:paddingRight="2dp"
+                        android:textSize="11sp"
+                        android:text="2s" />
+
+                    <Button
+                        android:id="@+id/btnT30"
+                        android:layout_width="0dp"
+                        android:layout_height="38dp"
+                        android:layout_weight="1"
+                        android:layout_marginStart="2dp"
+                        android:paddingLeft="2dp"
+                        android:paddingRight="2dp"
+                        android:textSize="11sp"
+                        android:text="3s" />
+                </LinearLayout>
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:orientation="horizontal"
+                    android:gravity="center_vertical">
+
+                    <TextView
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:text="Non-match order par bhi Net-Off"
+                        android:textColor="#CBD5E1"
+                        android:textSize="12sp" />
+
+                    <Switch
+                        android:id="@+id/swNonMatchNetOff"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content" />
+                </LinearLayout>
+
+                <Button
+                    android:id="@+id/btnTestNetOff"
+                    android:layout_width="match_parent"
+                    android:layout_height="44dp"
+                    android:layout_marginTop="8dp"
+                    android:backgroundTint="#EF4444"
+                    android:textColor="#FFFFFF"
+                    android:textStyle="bold"
+                    android:textSize="12sp"
+                    android:text="TEST 1S NET-OFF" />
+            </LinearLayout>
+
+            <!-- Collapsible Advanced Section -->
+            <Button
+                android:id="@+id/btnToggleAdvanced"
+                android:layout_width="match_parent"
+                android:layout_height="42dp"
+                android:layout_marginTop="12dp"
+                android:backgroundTint="#141A21"
+                android:textColor="#8A99A8"
+                android:textSize="12sp"
+                android:text="Advanced Settings &#x25BE;" />
+
+            <LinearLayout
+                android:id="@+id/advancedContainer"
+                android:visibility="gone"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:background="@drawable/bg_card"
+                android:padding="12dp"
+                android:layout_marginTop="4dp">
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="horizontal"
+                    android:gravity="center_vertical">
+                    <TextView
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:text="Debug Overlay (last decision + VPN)"
+                        android:textColor="#CBD5E1"
+                        android:textSize="12sp" />
+                    <Switch
+                        android:id="@+id/swDebugOverlay"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content" />
+                </LinearLayout>
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="6dp"
+                    android:orientation="horizontal"
+                    android:gravity="center_vertical">
+                    <TextView
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:text="Accept Chime Sound"
+                        android:textColor="#CBD5E1"
+                        android:textSize="12sp" />
+                    <Switch
+                        android:id="@+id/swSoundEnabled"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content" />
+                </LinearLayout>
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="10dp"
+                    android:orientation="horizontal">
+
+                    <Button
+                        android:id="@+id/btnTestSwipe"
+                        android:layout_width="0dp"
+                        android:layout_height="40dp"
+                        android:layout_weight="1"
+                        android:layout_marginEnd="4dp"
+                        android:backgroundTint="#1B232C"
+                        android:textColor="#F59E0B"
+                        android:textSize="11sp"
+                        android:text="Test Swipe" />
+
+                    <Button
+                        android:id="@+id/btnTestSound"
+                        android:layout_width="0dp"
+                        android:layout_height="40dp"
+                        android:layout_weight="1"
+                        android:layout_marginStart="4dp"
+                        android:backgroundTint="#1B232C"
+                        android:textColor="#10B981"
+                        android:textSize="11sp"
+                        android:text="Test Sound" />
+                </LinearLayout>
+            </LinearLayout>
 
             <Button
-                android:id="@+id/btnSwipeZone"
-                android:layout_width="0dp"
-                android:layout_height="72dp"
-                android:layout_weight="1"
-                android:layout_marginStart="4dp"
-                android:insetTop="0dp"
-                android:insetBottom="0dp"
-                android:paddingLeft="2dp"
-                android:paddingRight="2dp"
-                android:maxLines="2"
-                android:textStyle="bold"
-                android:textSize="13sp"
-                android:text="SWIPE ZONE" />
+                android:id="@+id/btnWhatsappHelp"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="14dp"
+                android:backgroundTint="#141A21"
+                android:textColor="#F59E0B"
+                android:text="WhatsApp Help / Support (8383872065)" />
+
         </LinearLayout>
-
-        <Button
-            android:id="@+id/btnPermissions"
-            android:visibility="gone"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="12dp"
-            android:backgroundTint="#F59E0B"
-            android:textColor="#0A0D10"
-            android:textStyle="bold"
-            android:text="Sabhi Settings ON Karein (Setup Baaki Hai)" />
-
-        <Button
-            android:id="@+id/btnFloatingBubble"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="12dp"
-            android:textStyle="bold"
-            android:text="Floating Bubble: AUTO ON" />
-
-        <Button
-            android:id="@+id/btnWhatsappHelp"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="20dp"
-            android:backgroundTint="#141A21"
-            android:textColor="#F59E0B"
-            android:text="WhatsApp Help / Support (8383872065)" />
-
-    </LinearLayout>
     </ScrollView>
-
 </LinearLayout>

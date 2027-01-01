@@ -1,5 +1,3 @@
-// ===== REPLACE (purani file hatao, ye daalo) =====
-// Yaha rakho: app/src/main/java/com/bipin/clicker/FloatingBubbleService.kt
 package com.bipin.clicker
 
 import android.app.NotificationChannel
@@ -11,6 +9,8 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.graphics.Color
 import android.graphics.PixelFormat
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
@@ -24,7 +24,11 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import kotlin.math.abs
 
-/** Floating live status button for the auto-accept service. */
+/**
+ * Draggable round floating bubble (TYPE_APPLICATION_OVERLAY).
+ * - Tap = open MainActivity
+ * - Long-press = pause / resume Auto-Accept
+ */
 class FloatingBubbleService : Service() {
 
     companion object {
@@ -37,40 +41,29 @@ class FloatingBubbleService : Service() {
     private var bubbleView: TextView? = null
     private lateinit var params: WindowManager.LayoutParams
     private val handler = Handler(Looper.getMainLooper())
+    private var longPressTriggered = false
+    private var lastBubbleKey = ""
 
     private val statusUpdater = object : Runnable {
         override fun run() {
             refreshStatus()
-            handler.postDelayed(this, 400L)
+            handler.postDelayed(this, 600L)
         }
     }
-
-    // false = narangi/hari "ORDER DETECTED / AUTO ON" bubble screen par NAHI dikhegi
-    private val showBubble = false
-
-    private var longPressTriggered = false
-    private var lastBubbleKey = ""
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
         super.onCreate()
-
         try {
             startForegroundWithNotification()
         } catch (e: Exception) {
             isRunning = false
-            Toast.makeText(
-                this,
-                "Bubble start nahi ho paya: ${e.message}",
-                Toast.LENGTH_LONG
-            ).show()
             stopSelf()
             return
         }
 
-        if (!PermissionManager.isEverythingReady(this)) {
-            // Transient permission flicker par poore app ko permanently pause mat karo
+        if (!PermissionManager.isOverlayPermissionGranted(this)) {
             isRunning = false
             stopSelf()
             return
@@ -80,34 +73,36 @@ class FloatingBubbleService : Service() {
         setRunningFlag(true)
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
 
+        val dp = resources.displayMetrics.density
+        val sizePx = (58 * dp).toInt()
+
         val view = TextView(this).apply {
             gravity = Gravity.CENTER
             setTextColor(Color.WHITE)
-            textSize = 12f
-            setPadding(6, 6, 6, 6)
-            text = "AUTO\nON"
+            textSize = 11f
+            typeface = Typeface.DEFAULT_BOLD
+            text = "ON"
+            background = roundBg("#10B981", "#064E3B", dp)
         }
-
         bubbleView = view
 
-        val overlayType =
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
-                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
-            else
-                WindowManager.LayoutParams.TYPE_PHONE
+        val overlayType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+        } else {
+            @Suppress("DEPRECATION") WindowManager.LayoutParams.TYPE_PHONE
+        }
 
         params = WindowManager.LayoutParams(
-            170,
-            120,
+            sizePx,
+            sizePx,
             overlayType,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = 0
-            y = 300
-            // FIX: Android 12+ untrusted-touch rule (alpha <= 0.8)
-            alpha = 0.8f
+            x = (12 * dp).toInt()
+            y = (280 * dp).toInt()
+            alpha = 0.8f // Android 12+ untrusted touch safety
         }
 
         var downRawX = 0f
@@ -118,13 +113,14 @@ class FloatingBubbleService : Service() {
 
         val longPressRunnable = Runnable {
             longPressTriggered = true
-            AreaPrefs.setBubbleManuallyOff(this, true)
+            val nextPaused = !AreaPrefs.isPaused(this)
+            AreaPrefs.setPaused(this, nextPaused)
             Toast.makeText(
                 this,
-                "SwiftGate bubble band kiya",
+                if (nextPaused) "Auto-Accept PAUSED" else "Auto-Accept READY",
                 Toast.LENGTH_SHORT
             ).show()
-            stopSelf()
+            refreshStatus()
         }
 
         view.setOnTouchListener { _, event ->
@@ -136,19 +132,17 @@ class FloatingBubbleService : Service() {
                     downY = params.y
                     moved = false
                     longPressTriggered = false
-                    handler.postDelayed(longPressRunnable, 600L)
+                    handler.postDelayed(longPressRunnable, 550L)
                     true
                 }
 
                 MotionEvent.ACTION_MOVE -> {
                     val dx = (event.rawX - downRawX).toInt()
                     val dy = (event.rawY - downRawY).toInt()
-
-                    if (abs(dx) > 8 || abs(dy) > 8) {
+                    if (abs(dx) > 10 || abs(dy) > 10) {
                         moved = true
                         handler.removeCallbacks(longPressRunnable)
                     }
-
                     params.x = downX + dx
                     params.y = downY + dy
                     runCatching { windowManager?.updateViewLayout(view, params) }
@@ -157,7 +151,14 @@ class FloatingBubbleService : Service() {
 
                 MotionEvent.ACTION_UP -> {
                     handler.removeCallbacks(longPressRunnable)
-                    if (!moved && !longPressTriggered) openAreaSettings()
+                    if (!moved && !longPressTriggered) {
+                        openMainApp()
+                    }
+                    true
+                }
+
+                MotionEvent.ACTION_CANCEL -> {
+                    handler.removeCallbacks(longPressRunnable)
                     true
                 }
 
@@ -165,88 +166,62 @@ class FloatingBubbleService : Service() {
             }
         }
 
-        if (showBubble) {
-            runCatching { windowManager?.addView(view, params) }
-            handler.post(statusUpdater)
-        }
+        runCatching { windowManager?.addView(view, params) }
+        handler.post(statusUpdater)
     }
 
-    private fun refreshStatus() {
-        val status = getSharedPreferences(
-            "clicker_live_status",
-            Context.MODE_PRIVATE
-        ).getString("status", "READY") ?: "READY"
+    private fun roundBg(fillHex: String, strokeHex: String, dp: Float): GradientDrawable =
+        GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(Color.parseColor(fillHex))
+            setStroke((2 * dp).toInt().coerceAtLeast(2), Color.parseColor(strokeHex))
+        }
 
-        // v13: har 100ms par bubble ka text/color dobara set karne se overlay redraw hota tha.
-        // Ab sirf status badalne par update.
-        val key = status + AreaPrefs.isPaused(this)
+    private fun refreshStatus() {
+        val paused = AreaPrefs.isPaused(this)
+        val status = getSharedPreferences("clicker_live_status", Context.MODE_PRIVATE)
+            .getString("status", if (paused) "PAUSED" else "READY") ?: "READY"
+        val key = "$status:$paused"
         if (key == lastBubbleKey) return
         lastBubbleKey = key
 
+        val dp = resources.displayMetrics.density
         bubbleView?.apply {
-            when (status) {
-                "ORDER FOUND" -> {
-                    text = "ORDER\nDETECTED"
-                    setBackgroundColor(Color.parseColor("#F59E0B"))
+            when {
+                paused || status == "OFF" || status == "PAUSED" -> {
+                    text = "OFF"
+                    background = roundBg("#EF4444", "#7F1D1D", dp)
                 }
-
-                "ORDER UTHA RAHA" -> {
-                    text = "ORDER\nUTH RAHA"
-                    setBackgroundColor(Color.parseColor("#10B981"))
+                status == "ORDER ACCEPTED" -> {
+                    text = "OK!"
+                    background = roundBg("#10B981", "#065F46", dp)
                 }
-
-                "ORDER REJECTED" -> {
-                    text = "ORDER\nREJECTED"
-                    setBackgroundColor(Color.parseColor("#EF4444"))
+                status == "ORDER REJECTED" -> {
+                    text = "REJ"
+                    background = roundBg("#F59E0B", "#92400E", dp)
                 }
-
-                "OFF" -> {
-                    text = "AUTO\nOFF"
-                    setBackgroundColor(Color.parseColor("#25303C"))
-                }
-
                 else -> {
-                    text = if (AreaPrefs.isPaused(this@FloatingBubbleService)) {
-                        "AUTO\nOFF"
-                    } else {
-                        "AUTO\nON"
-                    }
-                    setBackgroundColor(
-                        if (AreaPrefs.isPaused(this@FloatingBubbleService))
-                            Color.parseColor("#25303C")
-                        else
-                            Color.parseColor("#10B981")
-                    )
+                    text = "ON"
+                    background = roundBg("#10B981", "#064E3B", dp)
                 }
             }
         }
     }
 
-    private fun openAreaSettings() {
-        val targetCls = if (PermissionManager.isEverythingReady(this)) {
-            AreaPreferenceActivity::class.java
-        } else {
-            PermissionSetupActivity::class.java
-        }
-        val intent = Intent(this, targetCls)
+    private fun openMainApp() {
+        val intent = Intent(this, MainActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-        // FIX: background se direct startActivity kai phones (ColorOS/MIUI) par chup-chap block hota hai.
         try {
             val flags = PendingIntent.FLAG_UPDATE_CURRENT or
                 (if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) PendingIntent.FLAG_IMMUTABLE else 0)
             PendingIntent.getActivity(this, 0, intent, flags).send()
-        } catch (e: Exception) {
-            try {
-                startActivity(intent)
-            } catch (e2: Exception) {
-                Toast.makeText(this, "Settings nahi khuli - app ko manually kholein", Toast.LENGTH_LONG).show()
-            }
+        } catch (_: Exception) {
+            runCatching { startActivity(intent) }
         }
     }
 
     private fun startForegroundWithNotification() {
         val channelId = "bipin_clicker_bubble"
-
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val channel = NotificationChannel(
                 channelId,
@@ -256,14 +231,13 @@ class FloatingBubbleService : Service() {
             getSystemService(NotificationManager::class.java)
                 ?.createNotificationChannel(channel)
         }
-
         val notification = NotificationCompat.Builder(this, channelId)
             .setSmallIcon(R.drawable.ic_service_on)
-            .setContentTitle("SwiftGate Bubble chal raha hai")
-            .setContentText("Live order status bubble active")
+            .setContentTitle("SwiftGate active")
+            .setContentText("Tap bubble to open · Long-press to pause/resume")
             .setPriority(NotificationCompat.PRIORITY_MIN)
+            .setOngoing(true)
             .build()
-
         if (Build.VERSION.SDK_INT >= 34) {
             ServiceCompat.startForeground(
                 this,
@@ -277,10 +251,8 @@ class FloatingBubbleService : Service() {
     }
 
     private fun setRunningFlag(running: Boolean) {
-        getSharedPreferences(
-            "clicker_area_prefs",
-            Context.MODE_PRIVATE
-        ).edit()
+        getSharedPreferences("clicker_area_prefs", Context.MODE_PRIVATE)
+            .edit()
             .putBoolean("bubble_running", running)
             .apply()
     }
@@ -289,11 +261,7 @@ class FloatingBubbleService : Service() {
         isRunning = false
         handler.removeCallbacksAndMessages(null)
         setRunningFlag(false)
-
-        bubbleView?.let { view ->
-            runCatching { windowManager?.removeView(view) }
-        }
-
+        bubbleView?.let { runCatching { windowManager?.removeView(it) } }
         bubbleView = null
         super.onDestroy()
     }

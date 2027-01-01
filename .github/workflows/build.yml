@@ -11,6 +11,7 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
+
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
@@ -76,7 +77,7 @@ jobs:
           echo "code=${VC:-5}" >> "$GITHUB_OUTPUT"
           echo "name=${VN:-1.5}" >> "$GITHUB_OUTPUT"
 
-      - name: Upload APK Artifact
+      - name: Upload Release APK Artifact
         uses: actions/upload-artifact@v4
         with:
           name: swiftgate-apk
@@ -91,9 +92,9 @@ jobs:
           name: SwiftGate v${{ steps.ver.outputs.name }}
           body: |
             SwiftGate v${{ steps.ver.outputs.name }} (code ${{ steps.ver.outputs.code }})
-            - 0ms live popup wakeup + 24ms 1st-shot reliable swipe (zero dropped swipes)
-            - Signed Release APK (non-debuggable, zip-aligned)
-            - Hardened mandatory auto-update with SHA-256 verification
+            - 2-stage Grab+Fling 38ms pre-built swipe (Porter slider feels thumb immediately & locks 1st shot)
+            - Overlay window scanning + 500-node iterative DFS + pre-compiled rules
+            - Signed Release APK (non-debuggable, zip-aligned, SHA-256 verified)
           files: |
             app/build/outputs/apk/release/SwiftGate.apk
             app/build/outputs/apk/release/SwiftGate.apk.sha256
