@@ -122,22 +122,6 @@
 
     <View android:layout_width="match_parent" android:layout_height="14dp" />
 
-    <!-- VPN Net-Off -->
-    <TextView
-        android:id="@+id/statusVpn"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:textColor="#FFFFFF"
-        android:textSize="14sp"
-        android:paddingBottom="4dp" />
-    <Button
-        android:id="@+id/btnOpenVpn"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:text="VPN Permission Allow Karein (Net-Off)" />
-
-    <View android:layout_width="match_parent" android:layout_height="14dp" />
-
     <!-- Screen capture (OCR fallback) -->
     <TextView
         android:id="@+id/statusOcr"

@@ -30,11 +30,9 @@ class AreaPreferenceActivity : AppCompatActivity() {
     private var allCities: Map<String, List<String>> = emptyMap()
     private var verifiedCityNames: Set<String> = emptySet()
 
-    // Working (unsaved) selections: A = Accept, R = Reject (Reject always beats Accept)
-    private val workingPickupA = mutableMapOf<String, MutableSet<String>>()
-    private val workingDropA = mutableMapOf<String, MutableSet<String>>()
-    private val workingPickupR = mutableMapOf<String, MutableSet<String>>()
-    private val workingDropR = mutableMapOf<String, MutableSet<String>>()
+    // Accept-only working selections
+    private val workingPickup = mutableMapOf<String, MutableSet<String>>()
+    private val workingDrop = mutableMapOf<String, MutableSet<String>>()
 
     private val expandedCities = mutableSetOf<String>()
     private val searchHandler = Handler(Looper.getMainLooper())
@@ -62,10 +60,8 @@ class AreaPreferenceActivity : AppCompatActivity() {
         verifiedCityNames = LocationRepository.loadVerifiedCities(this).keys
         allCities = LocationRepository.loadAllCitiesWithCustom(this)
 
-        loadWorkingStateFrom(AreaPrefs.getPickupSelections(this), workingPickupA)
-        loadWorkingStateFrom(AreaPrefs.getDropSelections(this), workingDropA)
-        loadWorkingStateFrom(AreaPrefs.getRejectPickupSelections(this), workingPickupR)
-        loadWorkingStateFrom(AreaPrefs.getRejectDropSelections(this), workingDropR)
+        loadWorkingStateFrom(AreaPrefs.getPickupSelections(this), workingPickup)
+        loadWorkingStateFrom(AreaPrefs.getDropSelections(this), workingDrop)
 
         binding.pickupKeywords.setText(AreaPrefs.getPickupKeywords(this).joinToString(", "))
         val savedMaxKm = AreaPrefs.getMaxPickupKm(this)
@@ -100,12 +96,10 @@ class AreaPreferenceActivity : AppCompatActivity() {
         binding.btnResetAll.setOnClickListener {
             AlertDialog.Builder(this)
                 .setTitle("Sab location hatao?")
-                .setMessage("Pickup/Drop Accept (A), Reject (R), distance aur khaas naam sab hat jayenge.")
+                .setMessage("Pickup/Drop locations, distance aur khaas naam sab hat jayenge.")
                 .setPositiveButton("Haan, sab hatao") { _, _ ->
-                    workingPickupA.clear()
-                    workingDropA.clear()
-                    workingPickupR.clear()
-                    workingDropR.clear()
+                    workingPickup.clear()
+                    workingDrop.clear()
                     binding.pickupKeywords.setText("")
                     binding.etMaxPickupKm.setText("")
                     AreaPrefs.setPickupSelections(this, emptyMap())
@@ -114,7 +108,7 @@ class AreaPreferenceActivity : AppCompatActivity() {
                     AreaPrefs.setRejectDropSelections(this, emptyMap())
                     AreaPrefs.setPickupKeywords(this, emptyList())
                     AreaPrefs.setMaxPickupKm(this, 0f)
-                    AreaPrefs.setAllowPickupWhenKmMissing(this, false)
+                    AreaPrefs.setAllowPickupWhenKmMissing(this, true)
                     renderCities()
                     Toast.makeText(this, "Sab location hat gaye", Toast.LENGTH_SHORT).show()
                 }
@@ -160,10 +154,7 @@ class AreaPreferenceActivity : AppCompatActivity() {
     }
 
     private fun activeAcceptMap(): MutableMap<String, MutableSet<String>> =
-        if (currentTab == Tab.PICKUP) workingPickupA else workingDropA
-
-    private fun activeRejectMap(): MutableMap<String, MutableSet<String>> =
-        if (currentTab == Tab.PICKUP) workingPickupR else workingDropR
+        if (currentTab == Tab.PICKUP) workingPickup else workingDrop
 
     private fun refreshDistanceButtons() {
         val currentKm = binding.etMaxPickupKm.text?.toString()?.trim()?.replace(',', '.')?.toFloatOrNull() ?: 0f
@@ -185,35 +176,54 @@ class AreaPreferenceActivity : AppCompatActivity() {
         }
     }
 
-    private fun styleBox(tv: TextView, isActive: Boolean, isReject: Boolean) {
+    private fun styleAcceptBox(tv: TextView, isActive: Boolean) {
         val dp = resources.displayMetrics.density
-        val activeHex = if (isReject) "#EF4444" else "#10B981"
-        val idleText = if (isReject) "#EF4444" else "#10B981"
-        tv.setTextColor(if (isActive) Color.parseColor("#FFFFFF") else Color.parseColor(idleText))
+        tv.text = if (isActive) "\u2713" else ""
+        tv.setTextColor(Color.parseColor("#FFFFFF"))
         tv.background = GradientDrawable().apply {
             cornerRadius = 8 * dp
-            setColor(if (isActive) Color.parseColor(activeHex) else Color.parseColor("#1B232C"))
+            setColor(if (isActive) Color.parseColor("#10B981") else Color.parseColor("#1B232C"))
             setStroke(
                 (1 * dp).toInt().coerceAtLeast(1),
-                if (isActive) Color.parseColor(activeHex) else Color.parseColor("#25303C")
+                if (isActive) Color.parseColor("#10B981") else Color.parseColor("#334155")
             )
         }
     }
 
-    private fun makeBox(label: String, isActive: Boolean, isReject: Boolean): TextView {
+    private fun makeAcceptBox(isActive: Boolean): TextView {
         val dp = resources.displayMetrics.density
         val sizePx = (40 * dp).toInt()
         return TextView(this).apply {
-            text = label
             gravity = Gravity.CENTER
-            textSize = 13f
+            textSize = 16f
             typeface = Typeface.DEFAULT_BOLD
             isClickable = true
             isFocusable = true
             layoutParams = LinearLayout.LayoutParams(sizePx, sizePx).apply {
-                marginStart = (6 * dp).toInt()
+                marginStart = (8 * dp).toInt()
             }
-            styleBox(this, isActive, isReject)
+            styleAcceptBox(this, isActive)
+        }
+    }
+
+    private fun makeAddBox(): TextView {
+        val dp = resources.displayMetrics.density
+        val sizePx = (44 * dp).toInt()
+        return TextView(this).apply {
+            text = "+"
+            gravity = Gravity.CENTER
+            textSize = 20f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.WHITE)
+            isClickable = true
+            isFocusable = true
+            layoutParams = LinearLayout.LayoutParams(sizePx, (40 * dp).toInt()).apply {
+                marginStart = (8 * dp).toInt()
+            }
+            background = GradientDrawable().apply {
+                cornerRadius = 8 * dp
+                setColor(Color.parseColor("#10B981"))
+            }
         }
     }
 
@@ -257,7 +267,6 @@ class AreaPreferenceActivity : AppCompatActivity() {
     private fun renderCities() {
         binding.cityContainer.removeAllViews()
         val acceptMap = activeAcceptMap()
-        val rejectMap = activeRejectMap()
         val query = binding.locationSearch.text?.toString()?.trim()?.lowercase().orEmpty()
         val rawQuery = binding.locationSearch.text?.toString()?.trim().orEmpty()
 
@@ -267,7 +276,7 @@ class AreaPreferenceActivity : AppCompatActivity() {
             setPadding(0, 4, 0, 10)
         }
         hintRow.addView(TextView(this).apply {
-            text = "[A] = Accept (green) · [R] = Reject (red, hamesha jeetega)"
+            text = "Sirf selected location match hone par order accept hoga"
             setTextColor(Color.parseColor("#CBD5E1"))
             textSize = 11.5f
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
@@ -296,7 +305,7 @@ class AreaPreferenceActivity : AppCompatActivity() {
                 val btnRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
                 for (cityName in allCities.keys) {
                     btnRow.addView(Button(this).apply {
-                        text = "$cityName +A"
+                        text = "$cityName +"
                         setOnClickListener {
                             AreaPrefs.addCustomLocality(this@AreaPreferenceActivity, cityName, niceName)
                             allCities = LocationRepository.loadAllCitiesWithCustom(this@AreaPreferenceActivity)
@@ -305,22 +314,7 @@ class AreaPreferenceActivity : AppCompatActivity() {
                             binding.locationSearch.setText("")
                             Toast.makeText(
                                 this@AreaPreferenceActivity,
-                                "$niceName ($cityName) [A] me jud gaya",
-                                Toast.LENGTH_SHORT
-                            ).show()
-                        }
-                    })
-                    btnRow.addView(Button(this).apply {
-                        text = "+R"
-                        setOnClickListener {
-                            AreaPrefs.addCustomLocality(this@AreaPreferenceActivity, cityName, niceName)
-                            allCities = LocationRepository.loadAllCitiesWithCustom(this@AreaPreferenceActivity)
-                            activeRejectMap().getOrPut(cityName) { mutableSetOf() }.add(niceName)
-                            expandedCities.add(cityName)
-                            binding.locationSearch.setText("")
-                            Toast.makeText(
-                                this@AreaPreferenceActivity,
-                                "$niceName ($cityName) [R] Reject me jud gaya",
+                                "$niceName ($cityName) jud gaya",
                                 Toast.LENGTH_SHORT
                             ).show()
                         }
@@ -339,7 +333,6 @@ class AreaPreferenceActivity : AppCompatActivity() {
 
             val isExpanded = if (query.isNotEmpty()) localities.size <= 80 else city in expandedCities
             val isAllAccept = acceptMap[city]?.contains(AreaPrefs.ALL_MARKER) == true
-            val isAllReject = rejectMap[city]?.contains(AreaPrefs.ALL_MARKER) == true
 
             val section = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
@@ -360,12 +353,10 @@ class AreaPreferenceActivity : AppCompatActivity() {
                 layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
             }
 
-            val btnCityA = makeBox("A", isActive = isAllAccept, isReject = false)
-            val btnCityR = makeBox("R", isActive = isAllReject, isReject = true)
+            val btnCityAccept = makeAcceptBox(isActive = isAllAccept)
 
             headerRow.addView(expandArrow)
-            headerRow.addView(btnCityA)
-            headerRow.addView(btnCityR)
+            headerRow.addView(btnCityAccept)
 
             if (city !in verifiedCityNames) {
                 headerRow.addView(TextView(this).apply {
@@ -379,10 +370,8 @@ class AreaPreferenceActivity : AppCompatActivity() {
                             .setMessage("Is poore folder ki sab jagah hat jayengi.")
                             .setPositiveButton("Haan, hatao") { _, _ ->
                                 AreaPrefs.removeCustomCity(this@AreaPreferenceActivity, city)
-                                workingPickupA.remove(city)
-                                workingDropA.remove(city)
-                                workingPickupR.remove(city)
-                                workingDropR.remove(city)
+                                workingPickup.remove(city)
+                                workingDrop.remove(city)
                                 expandedCities.remove(city)
                                 allCities = LocationRepository.loadAllCitiesWithCustom(this@AreaPreferenceActivity)
                                 renderCities()
@@ -400,20 +389,17 @@ class AreaPreferenceActivity : AppCompatActivity() {
             }
 
             var childrenBuilt = false
-            var displayLimit = 150 // Lazy-load first 150 localities
+            var displayLimit = 150
 
-            fun refreshHeaderBoxes() {
-                styleBox(btnCityA, isActive = acceptMap[city]?.contains(AreaPrefs.ALL_MARKER) == true, isReject = false)
-                styleBox(btnCityR, isActive = rejectMap[city]?.contains(AreaPrefs.ALL_MARKER) == true, isReject = true)
+            fun refreshHeaderBox() {
+                styleAcceptBox(btnCityAccept, isActive = acceptMap[city]?.contains(AreaPrefs.ALL_MARKER) == true)
             }
 
             fun buildChildRows() {
                 childContainer.removeAllViews()
                 childrenBuilt = true
                 val curA = acceptMap[city] ?: mutableSetOf()
-                val curR = rejectMap[city] ?: mutableSetOf()
                 val curAllA = curA.contains(AreaPrefs.ALL_MARKER)
-                val curAllR = curR.contains(AreaPrefs.ALL_MARKER)
 
                 val addRow = LinearLayout(this@AreaPreferenceActivity).apply {
                     orientation = LinearLayout.HORIZONTAL
@@ -426,9 +412,8 @@ class AreaPreferenceActivity : AppCompatActivity() {
                     setHintTextColor(Color.parseColor("#8A99A8"))
                     layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
                 }
-                val addABtn = makeBox("+A", isActive = true, isReject = false)
-                val addRBtn = makeBox("+R", isActive = true, isReject = true)
-                addABtn.setOnClickListener {
+                val addBtn = makeAddBox()
+                addBtn.setOnClickListener {
                     val value = input.text.toString().trim()
                     if (value.isNotEmpty()) {
                         AreaPrefs.addCustomLocality(this@AreaPreferenceActivity, city, value)
@@ -438,34 +423,19 @@ class AreaPreferenceActivity : AppCompatActivity() {
                         renderCities()
                     }
                 }
-                addRBtn.setOnClickListener {
-                    val value = input.text.toString().trim()
-                    if (value.isNotEmpty()) {
-                        AreaPrefs.addCustomLocality(this@AreaPreferenceActivity, city, value)
-                        allCities = LocationRepository.loadAllCitiesWithCustom(this@AreaPreferenceActivity)
-                        rejectMap.getOrPut(city) { mutableSetOf() }.add(value)
-                        expandedCities.add(city)
-                        renderCities()
-                    }
-                }
                 addRow.addView(input)
-                addRow.addView(addABtn)
-                addRow.addView(addRBtn)
+                addRow.addView(addBtn)
                 childContainer.addView(addRow)
 
                 val slice = if (localities.size > displayLimit) localities.subList(0, displayLimit) else localities
                 for (locality in slice) {
                     val locA = curAllA || curA.contains(locality)
-                    val locR = curAllR || curR.contains(locality)
 
                     val row = LinearLayout(this@AreaPreferenceActivity).apply {
                         orientation = LinearLayout.HORIZONTAL
                         gravity = Gravity.CENTER_VERTICAL
                         setPadding(8, 6, 4, 6)
-                        when {
-                            locR -> setBackgroundColor(Color.argb(45, 239, 68, 68))
-                            locA -> setBackgroundColor(Color.argb(40, 16, 185, 129))
-                        }
+                        if (locA) setBackgroundColor(Color.argb(40, 16, 185, 129))
                     }
 
                     val tvLoc = TextView(this@AreaPreferenceActivity).apply {
@@ -475,48 +445,25 @@ class AreaPreferenceActivity : AppCompatActivity() {
                         layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
                     }
 
-                    val boxA = makeBox("A", isActive = locA, isReject = false)
-                    val boxR = makeBox("R", isActive = locR, isReject = true)
+                    val boxA = makeAcceptBox(isActive = locA)
 
-                    fun updateRowVisuals(aNow: Boolean, rNow: Boolean) {
-                        styleBox(boxA, isActive = aNow, isReject = false)
-                        styleBox(boxR, isActive = rNow, isReject = true)
-                        row.setBackgroundColor(
-                            when {
-                                rNow -> Color.argb(45, 239, 68, 68)
-                                aNow -> Color.argb(40, 16, 185, 129)
-                                else -> Color.TRANSPARENT
-                            }
-                        )
-                    }
-
-                    boxA.setOnClickListener {
+                    fun toggleLocality() {
                         val setA = acceptMap.getOrPut(city) { mutableSetOf() }
                         val wasAllA = setA.contains(AreaPrefs.ALL_MARKER)
                         if (setA.contains(locality)) setA.remove(locality)
                         else if (!wasAllA) setA.add(locality)
                         if (setA.isEmpty()) acceptMap.remove(city)
-                        refreshHeaderBoxes()
+                        refreshHeaderBox()
                         val nowA = acceptMap[city]?.let { it.contains(AreaPrefs.ALL_MARKER) || it.contains(locality) } == true
-                        val nowR = rejectMap[city]?.let { it.contains(AreaPrefs.ALL_MARKER) || it.contains(locality) } == true
-                        updateRowVisuals(nowA, nowR)
+                        styleAcceptBox(boxA, isActive = nowA)
+                        row.setBackgroundColor(if (nowA) Color.argb(40, 16, 185, 129) else Color.TRANSPARENT)
                     }
 
-                    boxR.setOnClickListener {
-                        val setR = rejectMap.getOrPut(city) { mutableSetOf() }
-                        val wasAllR = setR.contains(AreaPrefs.ALL_MARKER)
-                        if (setR.contains(locality)) setR.remove(locality)
-                        else if (!wasAllR) setR.add(locality)
-                        if (setR.isEmpty()) rejectMap.remove(city)
-                        refreshHeaderBoxes()
-                        val nowA = acceptMap[city]?.let { it.contains(AreaPrefs.ALL_MARKER) || it.contains(locality) } == true
-                        val nowR = rejectMap[city]?.let { it.contains(AreaPrefs.ALL_MARKER) || it.contains(locality) } == true
-                        updateRowVisuals(nowA, nowR)
-                    }
+                    boxA.setOnClickListener { toggleLocality() }
+                    row.setOnClickListener { toggleLocality() }
 
                     row.addView(tvLoc)
                     row.addView(boxA)
-                    row.addView(boxR)
                     childContainer.addView(row)
                 }
 
@@ -547,20 +494,11 @@ class AreaPreferenceActivity : AppCompatActivity() {
                 expandArrow.text = (if (nowVisible) "\u25BE " else "\u25B8 ") + "$city (${localities.size})"
             }
 
-            btnCityA.setOnClickListener {
+            btnCityAccept.setOnClickListener {
                 val curAllA = acceptMap[city]?.contains(AreaPrefs.ALL_MARKER) == true
                 if (curAllA) acceptMap.remove(city)
                 else acceptMap[city] = mutableSetOf(AreaPrefs.ALL_MARKER)
-                refreshHeaderBoxes()
-                if (childContainer.visibility == View.VISIBLE) buildChildRows()
-                else childrenBuilt = false
-            }
-
-            btnCityR.setOnClickListener {
-                val curAllR = rejectMap[city]?.contains(AreaPrefs.ALL_MARKER) == true
-                if (curAllR) rejectMap.remove(city)
-                else rejectMap[city] = mutableSetOf(AreaPrefs.ALL_MARKER)
-                refreshHeaderBoxes()
+                refreshHeaderBox()
                 if (childContainer.visibility == View.VISIBLE) buildChildRows()
                 else childrenBuilt = false
             }
@@ -574,21 +512,20 @@ class AreaPreferenceActivity : AppCompatActivity() {
     private fun saveAndFinish() {
         val words = binding.pickupKeywords.text.toString()
             .split(Regex("[,;\\n]+")).map { it.trim() }.filter { it.isNotEmpty() }.distinct()
-        AreaPrefs.setPickupSelections(this, workingPickupA)
-        AreaPrefs.setDropSelections(this, workingDropA)
-        AreaPrefs.setRejectPickupSelections(this, workingPickupR)
-        AreaPrefs.setRejectDropSelections(this, workingDropR)
+        AreaPrefs.setPickupSelections(this, workingPickup)
+        AreaPrefs.setDropSelections(this, workingDrop)
+        // Clear any legacy Reject selections so only Accept rules apply
+        AreaPrefs.setRejectPickupSelections(this, emptyMap())
+        AreaPrefs.setRejectDropSelections(this, emptyMap())
         AreaPrefs.setPickupKeywords(this, words)
         val maxKm = binding.etMaxPickupKm.text.toString().trim().replace(',', '.').toFloatOrNull()?.coerceAtLeast(0f) ?: 0f
         AreaPrefs.setMaxPickupKm(this, maxKm)
         AreaPrefs.setAllowPickupWhenKmMissing(this, true)
 
-        val rejCount = AreaPrefs.getTotalRejectCount(this)
-        val msg = when {
-            workingDropA.isEmpty() ->
-                "Saved! Dhyan dein: DROP (A) khali hai — kuch bhi accept nahi hoga"
-            else ->
-                "Saved! Accept rules + Reject (R): $rejCount"
+        val msg = if (workingDrop.isEmpty()) {
+            "Saved! Dhyan dein: DROP khali hai — kuch bhi accept nahi hoga"
+        } else {
+            "Saved! Match hote hi order turant accept hoga"
         }
         Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
         finish()

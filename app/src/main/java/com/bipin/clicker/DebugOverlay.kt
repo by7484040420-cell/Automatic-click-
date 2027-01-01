@@ -33,13 +33,7 @@ object DebugOverlay {
                     return@post
                 }
                 ensureView(context)
-                val vpnErr = NetPulseVpnService.lastError
-                val clean = message.lines().filter { it.isNotBlank() }.take(3).joinToString(" | ")
-                val text = if (vpnErr.isNotBlank() && !clean.contains(vpnErr)) {
-                    "$clean | VPN: $vpnErr"
-                } else {
-                    clean
-                }
+                val text = message.lines().filter { it.isNotBlank() }.take(3).joinToString(" | ")
                 if (text != lastText) {
                     lastText = text
                     view?.text = text

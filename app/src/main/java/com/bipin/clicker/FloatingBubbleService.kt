@@ -196,10 +196,6 @@ class FloatingBubbleService : Service() {
                     text = "OK!"
                     background = roundBg("#10B981", "#065F46", dp)
                 }
-                status == "ORDER REJECTED" -> {
-                    text = "REJ"
-                    background = roundBg("#F59E0B", "#92400E", dp)
-                }
                 else -> {
                     text = "ON"
                     background = roundBg("#10B981", "#064E3B", dp)

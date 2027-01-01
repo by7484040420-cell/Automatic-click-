@@ -509,32 +509,24 @@ object AreaPrefs {
         val pickupNorm = split.pickup
         val dropNorm = split.drop
 
-        // 1. REJECT (R) ALWAYS BEATS ACCEPT (A)
-        if (rules.pickupReject.isNotEmpty() && matchesCompiledRules(rules.pickupReject, pickupNorm, fullNorm)) {
-            return MatchResult(Decision.REJECT, "REJECT (R) pickup match")
-        }
-        if (rules.dropReject.isNotEmpty() && matchesCompiledRules(rules.dropReject, dropNorm, fullNorm)) {
-            return MatchResult(Decision.REJECT, "REJECT (R) drop match")
-        }
-
-        // 2. If Drop (A) is empty, accept NOTHING
+        // 1. Accept-only mode: if Drop is empty, accept NOTHING
         if (!rules.hasDropAccept) {
-            return MatchResult(Decision.NON_MATCH, "Drop (A) khali hai")
+            return MatchResult(Decision.NON_MATCH, "Drop khali hai")
         }
 
-        // 3. Drop (A) must match
+        // 2. Drop must match
         if (!matchesCompiledRules(rules.dropAccept, dropNorm, fullNorm)) {
-            return MatchResult(Decision.NON_MATCH, "Drop (A) match nahi hua")
+            return MatchResult(Decision.NON_MATCH, "Drop match nahi hua")
         }
 
-        // 4. Pickup check (original settings behavior preserved):
+        // 3. Pickup check (original settings behavior preserved):
         //    - Neither set -> pickup free (accept from anywhere)
         //    - Only Location/Keywords set -> Location/Keywords must match
         //    - Only Max KM set -> KM must be <= Max KM
         //    - BOTH set -> BOTH Location/Keywords AND Max KM must match
         //    - If KM is missing on card, respect isAllowPickupWhenKmMissing (default true)
         if (!rules.hasPickupRestriction) {
-            return MatchResult(Decision.ACCEPT, "Drop (A) match (pickup free)")
+            return MatchResult(Decision.ACCEPT, "Drop match (pickup free)")
         }
 
         val hasPickupLoc = rules.pickupAccept.isNotEmpty() || rules.pickupKeywords.isNotEmpty()
@@ -543,7 +535,7 @@ object AreaPrefs {
             (rules.pickupKeywords.isNotEmpty() && matchesKeywords(rules.pickupKeywords, pickupNorm))
 
         if (!locMatched) {
-            return MatchResult(Decision.NON_MATCH, "Pickup (A) match nahi hua")
+            return MatchResult(Decision.NON_MATCH, "Pickup match nahi hua")
         }
 
         if (rules.maxPickupKm > 0f) {
@@ -551,7 +543,7 @@ object AreaPrefs {
             val allowMissing = isAllowPickupWhenKmMissing(context)
             if (distKm == null) {
                 return if (allowMissing) {
-                    MatchResult(Decision.ACCEPT, "Drop (A) match (pickup KM card me nahi tha)")
+                    MatchResult(Decision.ACCEPT, "Drop match (pickup KM card me nahi tha)")
                 } else {
                     MatchResult(Decision.NON_MATCH, "Pickup KM nahi mila (skip)")
                 }
@@ -559,10 +551,10 @@ object AreaPrefs {
             if (distKm > rules.maxPickupKm + 0.0001f) {
                 return MatchResult(Decision.NON_MATCH, "Pickup ${distKm}km > max ${rules.maxPickupKm}km")
             }
-            return MatchResult(Decision.ACCEPT, "Pickup ${distKm}km <= ${rules.maxPickupKm}km + Drop (A)")
+            return MatchResult(Decision.ACCEPT, "Pickup ${distKm}km <= ${rules.maxPickupKm}km + Drop")
         }
 
-        return MatchResult(Decision.ACCEPT, "Pickup + Drop (A) match")
+        return MatchResult(Decision.ACCEPT, "Pickup + Drop match")
     }
 
     private fun matchesKeywords(keywords: List<CompiledKeyword>, pickupNorm: String): Boolean {

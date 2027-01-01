@@ -142,7 +142,7 @@
                     android:maxLines="2"
                     android:textStyle="bold"
                     android:textSize="12sp"
-                    android:text="LOCATION\n(A / R)" />
+                    android:text="LOCATION" />
 
                 <Button
                     android:id="@+id/btnSwipeZone"
@@ -173,7 +173,10 @@
                     android:layout_marginEnd="4dp"
                     android:backgroundTint="#1B232C"
                     android:textColor="#F59E0B"
-                    android:textSize="11sp"
+                    android:textSize="10.5sp"
+                    android:maxLines="1"
+                    android:paddingLeft="4dp"
+                    android:paddingRight="4dp"
                     android:text="Permissions" />
 
                 <Button
@@ -208,180 +211,6 @@
                 android:textStyle="bold"
                 android:text="Floating Bubble: OFF" />
 
-            <!-- Net-Off (VPN) Card -->
-            <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="14dp"
-                android:orientation="vertical"
-                android:background="@drawable/bg_card"
-                android:padding="14dp">
-
-                <LinearLayout
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:orientation="horizontal"
-                    android:gravity="center_vertical">
-
-                    <TextView
-                        android:layout_width="0dp"
-                        android:layout_height="wrap_content"
-                        android:layout_weight="1"
-                        android:text="AUTO NET-OFF (VPN)"
-                        android:textColor="#FFFFFF"
-                        android:textStyle="bold"
-                        android:textSize="14sp" />
-
-                    <Switch
-                        android:id="@+id/swNetOffEnabled"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content" />
-                </LinearLayout>
-
-                <TextView
-                    android:id="@+id/tvNetOffError"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:textColor="#F59E0B"
-                    android:textSize="11sp"
-                    android:paddingTop="4dp"
-                    android:text="Status: Warm ready" />
-
-                <!-- Mode Selector -->
-                <LinearLayout
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="10dp"
-                    android:orientation="horizontal">
-
-                    <Button
-                        android:id="@+id/btnModeAll"
-                        android:layout_width="0dp"
-                        android:layout_height="40dp"
-                        android:layout_weight="1"
-                        android:layout_marginEnd="4dp"
-                        android:textSize="11sp"
-                        android:text="POORA PHONE" />
-
-                    <Button
-                        android:id="@+id/btnModeSelected"
-                        android:layout_width="0dp"
-                        android:layout_height="40dp"
-                        android:layout_weight="1"
-                        android:layout_marginStart="4dp"
-                        android:textSize="11sp"
-                        android:text="CHUNE HUE APKS" />
-                </LinearLayout>
-
-                <Button
-                    android:id="@+id/btnPickApps"
-                    android:layout_width="match_parent"
-                    android:layout_height="40dp"
-                    android:layout_marginTop="6dp"
-                    android:backgroundTint="#1B232C"
-                    android:textColor="#CBD5E1"
-                    android:textSize="12sp"
-                    android:text="Apps Chunein (Porter Driver + Customer)" />
-
-                <!-- Timer chips: 0.5s, 1s, 1.5s, 2s, 3s -->
-                <LinearLayout
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="10dp"
-                    android:orientation="horizontal">
-
-                    <Button
-                        android:id="@+id/btnT05"
-                        android:layout_width="0dp"
-                        android:layout_height="38dp"
-                        android:layout_weight="1"
-                        android:layout_marginEnd="2dp"
-                        android:paddingLeft="2dp"
-                        android:paddingRight="2dp"
-                        android:textSize="11sp"
-                        android:text="0.5s" />
-
-                    <Button
-                        android:id="@+id/btnT10"
-                        android:layout_width="0dp"
-                        android:layout_height="38dp"
-                        android:layout_weight="1"
-                        android:layout_marginStart="2dp"
-                        android:layout_marginEnd="2dp"
-                        android:paddingLeft="2dp"
-                        android:paddingRight="2dp"
-                        android:textSize="11sp"
-                        android:text="1s" />
-
-                    <Button
-                        android:id="@+id/btnT15"
-                        android:layout_width="0dp"
-                        android:layout_height="38dp"
-                        android:layout_weight="1"
-                        android:layout_marginStart="2dp"
-                        android:layout_marginEnd="2dp"
-                        android:paddingLeft="2dp"
-                        android:paddingRight="2dp"
-                        android:textSize="11sp"
-                        android:text="1.5s" />
-
-                    <Button
-                        android:id="@+id/btnT20"
-                        android:layout_width="0dp"
-                        android:layout_height="38dp"
-                        android:layout_weight="1"
-                        android:layout_marginStart="2dp"
-                        android:layout_marginEnd="2dp"
-                        android:paddingLeft="2dp"
-                        android:paddingRight="2dp"
-                        android:textSize="11sp"
-                        android:text="2s" />
-
-                    <Button
-                        android:id="@+id/btnT30"
-                        android:layout_width="0dp"
-                        android:layout_height="38dp"
-                        android:layout_weight="1"
-                        android:layout_marginStart="2dp"
-                        android:paddingLeft="2dp"
-                        android:paddingRight="2dp"
-                        android:textSize="11sp"
-                        android:text="3s" />
-                </LinearLayout>
-
-                <LinearLayout
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="8dp"
-                    android:orientation="horizontal"
-                    android:gravity="center_vertical">
-
-                    <TextView
-                        android:layout_width="0dp"
-                        android:layout_height="wrap_content"
-                        android:layout_weight="1"
-                        android:text="Non-match order par bhi Net-Off"
-                        android:textColor="#CBD5E1"
-                        android:textSize="12sp" />
-
-                    <Switch
-                        android:id="@+id/swNonMatchNetOff"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content" />
-                </LinearLayout>
-
-                <Button
-                    android:id="@+id/btnTestNetOff"
-                    android:layout_width="match_parent"
-                    android:layout_height="44dp"
-                    android:layout_marginTop="8dp"
-                    android:backgroundTint="#EF4444"
-                    android:textColor="#FFFFFF"
-                    android:textStyle="bold"
-                    android:textSize="12sp"
-                    android:text="TEST 1S NET-OFF" />
-            </LinearLayout>
-
             <!-- Collapsible Advanced Section -->
             <Button
                 android:id="@+id/btnToggleAdvanced"
@@ -412,7 +241,7 @@
                         android:layout_width="0dp"
                         android:layout_height="wrap_content"
                         android:layout_weight="1"
-                        android:text="Debug Overlay (last decision + VPN)"
+                        android:text="Debug Overlay (last decision)"
                         android:textColor="#CBD5E1"
                         android:textSize="12sp" />
                     <Switch

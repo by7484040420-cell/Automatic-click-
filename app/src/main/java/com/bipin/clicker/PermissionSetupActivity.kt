@@ -1,16 +1,13 @@
 package com.bipin.clicker
 
-import android.app.Activity
 import android.content.Intent
 import android.graphics.Color
 import android.net.Uri
-import android.net.VpnService
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.widget.TextView
 import android.widget.Toast
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
 import com.bipin.clicker.databinding.ActivityPermissionSetupBinding
@@ -18,18 +15,6 @@ import com.bipin.clicker.databinding.ActivityPermissionSetupBinding
 class PermissionSetupActivity : AppCompatActivity() {
 
     private lateinit var binding: ActivityPermissionSetupBinding
-
-    private val vpnLauncher = registerForActivityResult(
-        ActivityResultContracts.StartActivityForResult()
-    ) { result ->
-        if (result.resultCode == Activity.RESULT_OK) {
-            Toast.makeText(this, "VPN Permission ON! Net-Off ready hai.", Toast.LENGTH_SHORT).show()
-            NetPulseVpnService.warmStart(this)
-        } else {
-            Toast.makeText(this, "VPN permission cancel hui (Reject Net-Off ke liye zaroori hai)", Toast.LENGTH_LONG).show()
-        }
-        refreshStatuses()
-    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -73,17 +58,6 @@ class PermissionSetupActivity : AppCompatActivity() {
             DeviceAutoStartHelper.openBestAvailableAutoStartScreen(this)
         }
 
-        binding.btnOpenVpn.setOnClickListener {
-            val prep = VpnService.prepare(this)
-            if (prep != null) {
-                vpnLauncher.launch(prep)
-            } else {
-                NetPulseVpnService.warmStart(this)
-                Toast.makeText(this, "VPN Permission pehle se ON hai!", Toast.LENGTH_SHORT).show()
-                refreshStatuses()
-            }
-        }
-
         binding.btnDone.setOnClickListener {
             if (!PermissionManager.isEverythingReady(this)) {
                 val missing = PermissionManager.missingSettingsList(this).joinToString(", ")
@@ -111,14 +85,12 @@ class PermissionSetupActivity : AppCompatActivity() {
         val ovl = PermissionManager.isOverlayPermissionGranted(this)
         val notif = PermissionManager.isNotificationPermissionGranted(this)
         val bat = PermissionManager.isBatteryOptimizationIgnored(this)
-        val vpn = PermissionManager.isVpnPermissionGranted(this)
         val allReady = acc && ovl && notif && bat
 
         setRow(binding.statusAccessibility, acc, "Accessibility Service: ON", "Accessibility Service: OFF")
         setRow(binding.statusOverlay, ovl, "Display over other apps: Allowed", "Display over other apps: Not Allowed")
         setRow(binding.statusNotification, notif, "Notifications: Allowed", "Notifications: Not Allowed")
         setRow(binding.statusBattery, bat, "Battery Optimization: Unrestricted", "Battery Optimization: Restricted")
-        setRow(binding.statusVpn, vpn, "VPN Net-Off: Allowed (Warm ready)", "VPN Net-Off: Allow nahi hua (Reject pulse ke liye ON karein)")
 
         binding.statusOcr.text = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             "\u2705 Screen Capture (OCR Fallback): Accessibility takeScreenshot available (Android ${Build.VERSION.RELEASE})"
@@ -127,9 +99,9 @@ class PermissionSetupActivity : AppCompatActivity() {
         }
 
         binding.tvGateNotice.text = if (allReady) {
-            "\u2705 Sabhi zaroori settings ON hain! Ab aap Location (A/R) aur App ON kar sakte hain."
+            "\u2705 Sabhi zaroori settings ON hain! Ab aap Location aur App ON kar sakte hain."
         } else {
-            "Upar ki sabhi 4 main settings ON karein (VPN optional Reject Net-Off ke liye)."
+            "Upar ki sabhi 4 main settings ON karein."
         }
         binding.tvGateNotice.setTextColor(
             Color.parseColor(if (allReady) "#10B981" else "#F59E0B")
