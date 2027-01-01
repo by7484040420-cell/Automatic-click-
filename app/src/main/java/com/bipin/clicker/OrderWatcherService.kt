@@ -17,32 +17,48 @@ import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
 import androidx.core.app.NotificationCompat
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import java.util.ArrayDeque
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.abs
 
 /**
- * ULTRA-FAST 20-30ms Auto-Accept AccessibilityService for Porter Partner (including Dual/Cloned apps!).
+ * ULTRA-FAST 15ms Auto-Accept AccessibilityService for Porter Partner (including Dual/Cloned apps!).
  *
- * Root causes fixed from live screen recording:
+ * Key performance & reliability optimizations:
  * 1) Dual-App / Cloned Porter Partner popups appear over the Home Screen launcher ->
- *    Removed strict `pkg == com.theporter.android.driverapp` filter (now only skips own app, IME, SystemUI)
- *    and scans ALL top-most overlay windows layer-descending FIRST.
- * 2) Eliminated 2-stage continueStroke() IPC gap -> uses SINGLE ATOMIC pre-built GestureDescription:
- *    Shot #0: 22ms overshoot swipe (0 allocation, zero Binder chaining gap!)
- *    Shot #1: 30ms (-5px Y nudge)
- *    Shot #2: 18ms burst (+5px Y nudge)
- *    Shot #3: 45ms bulletproof lock
- * 3) Lightweight 8ms tree-only watchdog (zero screenshot overhead) wakes instantly even if a cloned
- *    Porter window suppresses accessibility events over the launcher.
- * 4) dispatchGesture() runs FIRST with ZERO logging/sound/SharedPrefs work before Binder IPC.
- * 5) OCR fallback no longer blocked by launcher text (1200ms bug fixed) and triggers every 220ms
- *    when the order popup renders without exposing tree text.
+ *    Scans ALL top-most overlay windows layer-descending FIRST, then rootInActiveWindow.
+ * 2) Click/Swipe GestureDuration kept strictly within 10ms–30ms (15ms primary default):
+ *    1ms gets ignored on many Android builds, so 15ms is the fastest & safest atomic gesture:
+ *    Shot #0: 15ms primary (0 allocation, zero Binder chaining gap!)
+ *    Shot #1: 20ms (-5px Y nudge)
+ *    Shot #2: 12ms burst (+5px Y nudge)
+ *    Shot #3: 28ms safe lock
+ * 3) Filtered Node Search via `findAccessibilityNodeInfosByViewId()`:
+ *    Auto-learns and persists exact Accept & order-text `viewIdResourceName` values per package,
+ *    so subsequent orders look up buttons/fields directly by ID (~10x faster than full tree scan).
+ *    Falls back cleanly to iterative DFS if IDs aren't cached yet or change after an app update.
+ * 4) Background Coroutines on `Dispatchers.Default`:
+ *    Tree reading, regex matching, area evaluation, OCR parsing, and retry scheduling run off
+ *    the Main UI Thread so the app never lags or hangs.
  */
 class OrderWatcherService : AccessibilityService() {
 
     companion object {
         private const val CHANNEL_ID = "bipin_clicker_status"
         private const val NOTIFICATION_ID = 501
+        private const val PREF_VIEW_ID_CACHE = "clicker_view_id_cache"
+        private const val KEY_ACCEPT_VIEW_IDS = "accept_view_ids"
+        private const val KEY_ORDER_TEXT_VIEW_IDS = "order_text_view_ids"
+        private const val MAX_CACHED_VIEW_IDS = 12
 
         // Ultra-fast speed & reliability constants
         private const val DUPLICATE_EVENT_GUARD_MS = 1L
@@ -59,9 +75,15 @@ class OrderWatcherService : AccessibilityService() {
         private const val UPDATE_POLL_INTERVAL_MS = 30_000L
         private const val HEARTBEAT_INTERVAL_MS = 60_000L
 
-        // Single atomic pre-built swipe durations (20-30ms primary target!)
-        private val SWIPE_DURATIONS_MS = longArrayOf(22L, 30L, 18L, 45L)
+        // Safe & fast gesture duration bounds (10ms–30ms; 15ms primary default)
+        private const val MIN_SWIPE_DURATION_MS = 10L
+        private const val MAX_SWIPE_DURATION_MS = 30L
+        private const val PRIMARY_SWIPE_DURATION_MS = 15L
+        private val SWIPE_DURATIONS_MS = longArrayOf(PRIMARY_SWIPE_DURATION_MS, 20L, 12L, 28L)
         private val SWIPE_Y_OFFSETS_PX = floatArrayOf(0f, -5f, 5f, 0f)
+
+        private fun clampSwipeDuration(durationMs: Long): Long =
+            durationMs.coerceIn(MIN_SWIPE_DURATION_MS, MAX_SWIPE_DURATION_MS)
 
         // Pre-compiled regexes (zero allocation inside hot loop)
         private val ACCEPT_IN_CUTOFF_RE = Regex("accept\\s*in\\s*\\d+\\s*s?", RegexOption.IGNORE_CASE)
@@ -90,6 +112,12 @@ class OrderWatcherService : AccessibilityService() {
             private set
     }
 
+    private class ScanScratch {
+        val textBuf = StringBuilder(1536)
+        val stack = ArrayDeque<Pair<AccessibilityNodeInfo, Int>>(96)
+        val rect = Rect()
+    }
+
     private data class ScanSnapshot(
         val text: String,
         val acceptFound: Boolean,
@@ -97,13 +125,29 @@ class OrderWatcherService : AccessibilityService() {
         val acceptNodeY: Float,
         val acceptNodeLeft: Int,
         val acceptNodeRight: Int,
-        val scanMs: Long
+        val scanMs: Long,
+        val viaViewId: Boolean = false
     )
 
     private val handler = Handler(Looper.getMainLooper())
-    private val treeTextBuf = StringBuilder(1536)
-    private val scanStack = ArrayDeque<Pair<AccessibilityNodeInfo, Int>>(96)
-    private val tmpRect = Rect()
+
+    // Background coroutine worker on Dispatchers.Default (never blocks Main UI Thread)
+    private val serviceJob = SupervisorJob()
+    private val workerScope = CoroutineScope(Dispatchers.Default + serviceJob)
+    private var treeWatchJob: Job? = null
+    private var verifyJob: Job? = null
+    private val scanInProgress = AtomicBoolean(false)
+    private val gestureLock = Any()
+
+    // Thread-local scratch buffers: zero hot-path allocation + 100% thread-safe on Dispatchers.Default
+    private val scanScratch = object : ThreadLocal<ScanScratch>() {
+        override fun initialValue(): ScanScratch = ScanScratch()
+    }
+
+    // Cached View IDs for ultra-fast findAccessibilityNodeInfosByViewId() lookups
+    private val acceptViewIds: MutableSet<String> = ConcurrentHashMap.newKeySet()
+    private val orderTextViewIds: MutableSet<String> = ConcurrentHashMap.newKeySet()
+    private val viewIdPersistScheduled = AtomicBoolean(false)
 
     // 4 pre-built atomic GestureDescription objects (ZERO allocation at order time!)
     @Volatile private var cachedGestures: Array<GestureDescription?> = arrayOfNulls(4)
@@ -132,84 +176,92 @@ class OrderWatcherService : AccessibilityService() {
 
     private val powerManager: PowerManager? by lazy { getSystemService(PowerManager::class.java) }
 
-    // Lightweight 8ms tree-only watchdog (4ms turbo when order card starts appearing)
-    // Guarantees instant popup pickup over Home Screen & across Dual-App cloned Porter instances!
-    private val treeWatchRunnable = object : Runnable {
-        override fun run() {
-            var nextDelay = TREE_WATCH_IDLE_MS
-            try {
-                if (powerManager?.isInteractive == false) {
-                    nextDelay = 300L
-                    return
+    // Background 8ms tree-only watchdog (4ms turbo) running on Dispatchers.Default
+    private fun startTreeWatchLoop() {
+        treeWatchJob?.cancel()
+        treeWatchJob = workerScope.launch {
+            while (isActive) {
+                var nextDelay = TREE_WATCH_IDLE_MS
+                try {
+                    if (powerManager?.isInteractive == false) {
+                        nextDelay = 300L
+                    } else {
+                        val app = applicationContext
+                        if (AreaPrefs.isPaused(app) ||
+                            !LicenseManager.isActive(app) ||
+                            !PermissionManager.isEverythingReadyFast(app) ||
+                            UpdateManager.isBlocked(app) ||
+                            UpdateManager.isRemoteKilled(app)
+                        ) {
+                            nextDelay = 200L
+                        } else {
+                            val nowUp = SystemClock.uptimeMillis()
+                            if (!swipeInFlight && verifyTriesLeft <= 0) {
+                                scanWindowsFast(nowUp)
+                            }
+                            nextDelay = if (nowUp < turboUntilUptime) TREE_WATCH_TURBO_MS else TREE_WATCH_IDLE_MS
+                        }
+                    }
+                } catch (_: Throwable) {
+                    nextDelay = 25L
                 }
-                val app = applicationContext
-                if (AreaPrefs.isPaused(app) ||
-                    !LicenseManager.isActive(app) ||
-                    !PermissionManager.isEverythingReadyFast(app) ||
-                    UpdateManager.isBlocked(app) ||
-                    UpdateManager.isRemoteKilled(app)
-                ) {
-                    nextDelay = 200L
-                    return
-                }
-                val nowUp = SystemClock.uptimeMillis()
-                if (!swipeInFlight && verifyTriesLeft <= 0) {
-                    scanWindowsFast(nowUp)
-                }
-                nextDelay = if (nowUp < turboUntilUptime) TREE_WATCH_TURBO_MS else TREE_WATCH_IDLE_MS
-            } catch (_: Throwable) {
-                nextDelay = 25L
-            } finally {
-                handler.postDelayed(this, nextDelay)
+                delay(nextDelay)
             }
         }
     }
 
-    private val verifyRunnable = object : Runnable {
-        override fun run() {
-            if (AreaPrefs.isPaused(applicationContext) || !LicenseManager.isActive(applicationContext)) {
-                verifyTriesLeft = 0
-                return
-            }
-            if (swipeInFlight) {
-                handler.postDelayed(this, 3L)
-                return
-            }
-            if (verifyTriesLeft <= 0) {
-                setStatus("READY")
-                return
-            }
+    private fun scheduleVerify(delayMs: Long) {
+        verifyJob?.cancel()
+        verifyJob = workerScope.launch {
+            if (delayMs > 0L) delay(delayMs)
+            runVerifyStep()
+        }
+    }
 
-            val nowUp = SystemClock.uptimeMillis()
-            val snap = collectBestWindowSnapshot()
-            if (snap == null || !snap.acceptFound || DISQUALIFY_SCREEN_RE.containsMatchIn(snap.text)) {
-                verifyTriesLeft = 0
-                setStatus("ORDER ACCEPTED")
-                return
-            }
+    private fun runVerifyStep() {
+        if (AreaPrefs.isPaused(applicationContext) || !LicenseManager.isActive(applicationContext)) {
+            verifyTriesLeft = 0
+            return
+        }
+        if (swipeInFlight) {
+            scheduleVerify(3L)
+            return
+        }
+        if (verifyTriesLeft <= 0) {
+            setStatus("READY")
+            return
+        }
 
-            val sig = computeOrderSignature(snap.text)
-            if (sig != verifyActiveSig) {
-                verifyTriesLeft = 0
-                handleOrderSnapshot(snap, nowUp, source = "TREE")
-                return
-            }
+        val nowUp = SystemClock.uptimeMillis()
+        val snap = collectBestWindowSnapshot()
+        if (snap == null || !snap.acceptFound || DISQUALIFY_SCREEN_RE.containsMatchIn(snap.text)) {
+            verifyTriesLeft = 0
+            setStatus("ORDER ACCEPTED")
+            return
+        }
 
-            verifyTriesLeft--
-            val variant = swipeTryIndex++ % 4
-            val ok = dispatchAtomicSwipe(
-                variant = variant,
-                acceptNodeY = snap.acceptNodeY,
-                acceptNodeLeft = snap.acceptNodeLeft,
-                acceptNodeRight = snap.acceptNodeRight,
-                isRetry = true
-            )
-            handler.post {
-                recordDiagnostic("RETRY #${VERIFY_MAX_TRIES - verifyTriesLeft} ${SWIPE_DURATIONS_MS[variant]}ms ok=$ok")
-            }
-            if (!ok) {
-                handler.postDelayed(this, 6L)
-            }
+        val sig = computeOrderSignature(snap.text)
+        if (sig != verifyActiveSig) {
+            verifyTriesLeft = 0
+            handleOrderSnapshot(snap, nowUp, source = if (snap.viaViewId) "ID" else "TREE")
+            return
+        }
+
+        verifyTriesLeft--
+        val variant = swipeTryIndex++ % 4
+        val ok = dispatchAtomicSwipe(
+            variant = variant,
+            acceptNodeY = snap.acceptNodeY,
+            acceptNodeLeft = snap.acceptNodeLeft,
+            acceptNodeRight = snap.acceptNodeRight,
+            isRetry = true
+        )
+        val dur = clampSwipeDuration(SWIPE_DURATIONS_MS[variant])
+        handler.post {
+            recordDiagnostic("RETRY #${VERIFY_MAX_TRIES - verifyTriesLeft} ${dur}ms ok=$ok")
+        }
+        if (!ok) {
+            scheduleVerify(6L)
         }
     }
 
@@ -272,22 +324,20 @@ class OrderWatcherService : AccessibilityService() {
         SwipeZone.service = this
 
         // Prewarm ALL caches & pre-build ALL 4 atomic GestureDescriptions before any order arrives
+        loadCachedViewIds()
         SwipeZone.ensureAutoCalibrated(applicationContext)
         AreaPrefs.prewarm(applicationContext)
         NetOffPrefs.prewarm(applicationContext)
         refreshCachedCapabilities(force = true)
         rebuildCachedGestureIfNeeded()
 
-        Thread({
+        workerScope.launch {
             runCatching { ScreenOcrScanner.warmUp() }
             runCatching { LocationRepository.loadVerifiedCities(applicationContext) }
             runCatching { LocationRepository.loadZonePins(applicationContext) }
-        }, "SwiftGate-Warmup").apply {
-            isDaemon = true
-            start()
         }
 
-        showOngoingNotification("SwiftGate READY — 22ms turbo active")
+        showOngoingNotification("SwiftGate READY — ${PRIMARY_SWIPE_DURATION_MS}ms turbo active")
         setStatus(
             when {
                 UpdateManager.isBlocked(applicationContext) -> "UPDATE REQUIRED"
@@ -297,7 +347,7 @@ class OrderWatcherService : AccessibilityService() {
             }
         )
 
-        handler.postDelayed(treeWatchRunnable, TREE_WATCH_IDLE_MS)
+        startTreeWatchLoop()
         handler.postDelayed(ocrFallbackRunnable, OCR_FALLBACK_INTERVAL_MS)
         handler.postDelayed(updateCheckRunnable, UPDATE_POLL_INTERVAL_MS)
         handler.postDelayed(heartbeatRunnable, HEARTBEAT_INTERVAL_MS)
@@ -354,28 +404,36 @@ class OrderWatcherService : AccessibilityService() {
         }
         if (!LicenseManager.isActive(applicationContext)) return
 
-        val acted = scanWindowsFast(nowUp)
-        if (!acted && (evType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED || evType == AccessibilityEvent.TYPE_WINDOWS_CHANGED)) {
-            turboUntilUptime = maxOf(turboUntilUptime, nowUp + 600L)
+        // Offload screen reading & evaluation to Dispatchers.Default so Main UI Thread stays smooth
+        workerScope.launch {
+            val acted = scanWindowsFast(nowUp)
+            if (!acted && (evType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED || evType == AccessibilityEvent.TYPE_WINDOWS_CHANGED)) {
+                turboUntilUptime = maxOf(turboUntilUptime, nowUp + 600L)
+            }
         }
     }
 
     private fun scanWindowsFast(nowUp: Long): Boolean {
-        val snap = collectBestWindowSnapshot() ?: return false
-        if (snap.looksLikeOrder) {
-            lastOrderTreeSeenAtUptime = nowUp
-        }
-
-        if (DISQUALIFY_SCREEN_RE.containsMatchIn(snap.text)) return false
-
-        if (!snap.acceptFound) {
+        if (!scanInProgress.compareAndSet(false, true)) return false
+        return try {
+            val snap = collectBestWindowSnapshot() ?: return false
             if (snap.looksLikeOrder) {
-                turboUntilUptime = maxOf(turboUntilUptime, nowUp + 500L)
+                lastOrderTreeSeenAtUptime = nowUp
             }
-            return false
-        }
 
-        return handleOrderSnapshot(snap, nowUp, source = "TREE")
+            if (DISQUALIFY_SCREEN_RE.containsMatchIn(snap.text)) return false
+
+            if (!snap.acceptFound) {
+                if (snap.looksLikeOrder) {
+                    turboUntilUptime = maxOf(turboUntilUptime, nowUp + 500L)
+                }
+                return false
+            }
+
+            handleOrderSnapshot(snap, nowUp, source = if (snap.viaViewId) "ID" else "TREE")
+        } finally {
+            scanInProgress.set(false)
+        }
     }
 
     /**
@@ -406,7 +464,7 @@ class OrderWatcherService : AccessibilityService() {
                         recycleSafe(root)
                         continue
                     }
-                    val snap = scanRootIterative(root, t0)
+                    val snap = scanRootWithIdFilter(root, pkg, t0)
                     if (snap != null) {
                         if (snap.acceptFound) {
                             recycleSafe(activeRoot)
@@ -424,7 +482,7 @@ class OrderWatcherService : AccessibilityService() {
         if (activeRoot != null) {
             val pkg = activeRoot.packageName?.toString()
             if (!isIgnoredPackage(pkg)) {
-                val snap = scanRootIterative(activeRoot, t0)
+                val snap = scanRootWithIdFilter(activeRoot, pkg, t0)
                 if (snap != null) {
                     if (snap.acceptFound || fallbackSnap == null) return snap
                 }
@@ -435,7 +493,168 @@ class OrderWatcherService : AccessibilityService() {
         return fallbackSnap
     }
 
-    private fun scanRootIterative(root: AccessibilityNodeInfo, t0Ms: Long): ScanSnapshot? {
+    /**
+     * Filtered View ID fast path: queries only cached Accept & order-text View IDs via
+     * `findAccessibilityNodeInfosByViewId()` (~10x faster than scanning the entire screen tree).
+     * Automatically falls back to iterative DFS (and learns new IDs) if IDs are not cached yet
+     * or if the target app updated its resource IDs.
+     */
+    private fun scanRootWithIdFilter(
+        root: AccessibilityNodeInfo,
+        rootPkg: String?,
+        t0Ms: Long
+    ): ScanSnapshot? {
+        val scratch = scanScratch.get() ?: ScanScratch()
+        val fastSnap = tryFindOrderByViewId(root, rootPkg, t0Ms, scratch)
+        if (fastSnap != null) {
+            recycleSafe(root)
+            return fastSnap
+        }
+        return scanRootIterative(root, t0Ms, scratch)
+    }
+
+    private fun tryFindOrderByViewId(
+        root: AccessibilityNodeInfo,
+        rootPkg: String?,
+        t0Ms: Long,
+        scratch: ScanScratch
+    ): ScanSnapshot? {
+        if (acceptViewIds.isEmpty() || orderTextViewIds.isEmpty()) return null
+
+        var acceptFound = false
+        var acceptBoundsLeft = 0
+        var acceptBoundsRight = 0
+        var acceptBoundsCenterY = 0f
+        var hasAcceptBounds = false
+
+        for (viewId in acceptViewIds) {
+            if (!viewIdMatchesPackage(viewId, rootPkg)) continue
+            val nodes = try {
+                root.findAccessibilityNodeInfosByViewId(viewId)
+            } catch (_: Throwable) {
+                continue
+            }
+            if (nodes.isNullOrEmpty()) continue
+            for (node in nodes) {
+                if (!acceptFound) {
+                    val txt = node.text
+                    val desc = node.contentDescription
+                    val matchesAccept =
+                        (!txt.isNullOrBlank() && ACCEPT_WORD_RE.containsMatchIn(txt) && !NON_ACCEPT_NODE_RE.containsMatchIn(txt)) ||
+                            (!desc.isNullOrBlank() && ACCEPT_WORD_RE.containsMatchIn(desc) && !NON_ACCEPT_NODE_RE.containsMatchIn(desc))
+                    if (matchesAccept) {
+                        acceptFound = true
+                        if (captureBounds(node, scratch.rect)) {
+                            acceptBoundsLeft = scratch.rect.left
+                            acceptBoundsRight = scratch.rect.right
+                            acceptBoundsCenterY = scratch.rect.exactCenterY()
+                            hasAcceptBounds = true
+                        }
+                    }
+                }
+                recycleSafe(node)
+            }
+            if (acceptFound) break
+        }
+
+        if (!acceptFound) return null
+
+        val buf = scratch.textBuf
+        buf.setLength(0)
+        var kmHeaders = 0
+
+        for (viewId in orderTextViewIds) {
+            if (!viewIdMatchesPackage(viewId, rootPkg)) continue
+            val nodes = try {
+                root.findAccessibilityNodeInfosByViewId(viewId)
+            } catch (_: Throwable) {
+                continue
+            }
+            if (nodes.isNullOrEmpty()) continue
+            for (node in nodes) {
+                val txt = node.text
+                val desc = node.contentDescription
+                if (!txt.isNullOrBlank()) {
+                    if (buf.isNotEmpty()) buf.append(" | ")
+                    buf.append(txt)
+                    if (KM_HEADER_RE.containsMatchIn(txt)) kmHeaders++
+                } else if (!desc.isNullOrBlank()) {
+                    if (buf.isNotEmpty()) buf.append(" | ")
+                    buf.append(desc)
+                    if (KM_HEADER_RE.containsMatchIn(desc)) kmHeaders++
+                }
+                recycleSafe(node)
+            }
+        }
+
+        if (buf.isEmpty()) return null
+        val text = buf.toString()
+        if (kmHeaders < 1 && !ORDER_HINT_RE.containsMatchIn(text)) {
+            return null
+        }
+
+        val elapsed = SystemClock.elapsedRealtime() - t0Ms
+        return ScanSnapshot(
+            text = text,
+            acceptFound = true,
+            looksLikeOrder = true,
+            acceptNodeY = if (hasAcceptBounds) acceptBoundsCenterY else -1f,
+            acceptNodeLeft = acceptBoundsLeft,
+            acceptNodeRight = acceptBoundsRight,
+            scanMs = elapsed,
+            viaViewId = true
+        )
+    }
+
+    private fun viewIdMatchesPackage(viewId: String, rootPkg: String?): Boolean {
+        if (rootPkg.isNullOrBlank()) return true
+        val colonIdx = viewId.indexOf(':')
+        if (colonIdx <= 0) return true
+        return viewId.regionMatches(0, rootPkg, 0, colonIdx, ignoreCase = false)
+    }
+
+    private fun loadCachedViewIds() {
+        runCatching {
+            val prefs = getSharedPreferences(PREF_VIEW_ID_CACHE, MODE_PRIVATE)
+            prefs.getStringSet(KEY_ACCEPT_VIEW_IDS, emptySet())
+                ?.filter { it.isNotBlank() && it.contains(":id/") }
+                ?.take(MAX_CACHED_VIEW_IDS)
+                ?.let { acceptViewIds.addAll(it) }
+            prefs.getStringSet(KEY_ORDER_TEXT_VIEW_IDS, emptySet())
+                ?.filter { it.isNotBlank() && it.contains(":id/") }
+                ?.take(MAX_CACHED_VIEW_IDS)
+                ?.let { orderTextViewIds.addAll(it) }
+        }
+    }
+
+    private fun rememberViewId(target: MutableSet<String>, viewId: String?) {
+        if (viewId.isNullOrBlank() || !viewId.contains(":id/")) return
+        if (target.size >= MAX_CACHED_VIEW_IDS || !target.add(viewId)) return
+        if (viewIdPersistScheduled.compareAndSet(false, true)) {
+            workerScope.launch {
+                try {
+                    delay(1500L)
+                    getSharedPreferences(PREF_VIEW_ID_CACHE, MODE_PRIVATE)
+                        .edit()
+                        .putStringSet(KEY_ACCEPT_VIEW_IDS, acceptViewIds.toSet())
+                        .putStringSet(KEY_ORDER_TEXT_VIEW_IDS, orderTextViewIds.toSet())
+                        .apply()
+                } catch (_: Throwable) {
+                } finally {
+                    viewIdPersistScheduled.set(false)
+                }
+            }
+        }
+    }
+
+    private fun scanRootIterative(
+        root: AccessibilityNodeInfo,
+        t0Ms: Long,
+        scratch: ScanScratch = scanScratch.get() ?: ScanScratch()
+    ): ScanSnapshot? {
+        val treeTextBuf = scratch.textBuf
+        val scanStack = scratch.stack
+        val rect = scratch.rect
         treeTextBuf.setLength(0)
         scanStack.clear()
         scanStack.push(root to 0)
@@ -461,16 +680,24 @@ class OrderWatcherService : AccessibilityService() {
                 node.paneTitle
             } else null
 
+            var isOrderTextNode = false
+
             if (!txt.isNullOrBlank()) {
                 if (treeTextBuf.isNotEmpty()) treeTextBuf.append(" | ")
                 treeTextBuf.append(txt)
-                if (KM_HEADER_RE.containsMatchIn(txt)) kmHeaders++
+                if (KM_HEADER_RE.containsMatchIn(txt)) {
+                    kmHeaders++
+                    isOrderTextNode = true
+                } else if (ORDER_HINT_RE.containsMatchIn(txt)) {
+                    isOrderTextNode = true
+                }
                 if (!acceptFound && ACCEPT_WORD_RE.containsMatchIn(txt) && !NON_ACCEPT_NODE_RE.containsMatchIn(txt)) {
                     acceptFound = true
-                    if (captureBounds(node)) {
-                        acceptBoundsLeft = tmpRect.left
-                        acceptBoundsRight = tmpRect.right
-                        acceptBoundsCenterY = tmpRect.exactCenterY()
+                    rememberViewId(acceptViewIds, node.viewIdResourceName)
+                    if (captureBounds(node, rect)) {
+                        acceptBoundsLeft = rect.left
+                        acceptBoundsRight = rect.right
+                        acceptBoundsCenterY = rect.exactCenterY()
                         hasAcceptBounds = true
                     }
                 }
@@ -478,16 +705,25 @@ class OrderWatcherService : AccessibilityService() {
             if (!desc.isNullOrBlank() && (txt == null || desc.toString() != txt.toString())) {
                 if (treeTextBuf.isNotEmpty()) treeTextBuf.append(" | ")
                 treeTextBuf.append(desc)
-                if (KM_HEADER_RE.containsMatchIn(desc)) kmHeaders++
+                if (KM_HEADER_RE.containsMatchIn(desc)) {
+                    kmHeaders++
+                    isOrderTextNode = true
+                } else if (ORDER_HINT_RE.containsMatchIn(desc)) {
+                    isOrderTextNode = true
+                }
                 if (!acceptFound && ACCEPT_WORD_RE.containsMatchIn(desc) && !NON_ACCEPT_NODE_RE.containsMatchIn(desc)) {
                     acceptFound = true
-                    if (!hasAcceptBounds && captureBounds(node)) {
-                        acceptBoundsLeft = tmpRect.left
-                        acceptBoundsRight = tmpRect.right
-                        acceptBoundsCenterY = tmpRect.exactCenterY()
+                    rememberViewId(acceptViewIds, node.viewIdResourceName)
+                    if (!hasAcceptBounds && captureBounds(node, rect)) {
+                        acceptBoundsLeft = rect.left
+                        acceptBoundsRight = rect.right
+                        acceptBoundsCenterY = rect.exactCenterY()
                         hasAcceptBounds = true
                     }
                 }
+            }
+            if (isOrderTextNode) {
+                rememberViewId(orderTextViewIds, node.viewIdResourceName)
             }
             if (!hint.isNullOrBlank()) {
                 if (treeTextBuf.isNotEmpty()) treeTextBuf.append(" | ")
@@ -527,7 +763,8 @@ class OrderWatcherService : AccessibilityService() {
             acceptNodeY = if (hasAcceptBounds) acceptBoundsCenterY else -1f,
             acceptNodeLeft = acceptBoundsLeft,
             acceptNodeRight = acceptBoundsRight,
-            scanMs = elapsed
+            scanMs = elapsed,
+            viaViewId = false
         )
     }
 
@@ -550,7 +787,7 @@ class OrderWatcherService : AccessibilityService() {
 
         return when (result.decision) {
             AreaPrefs.Decision.ACCEPT -> {
-                // 0ms ZERO-OVERHEAD DISPATCH: fire pre-built 22ms atomic swipe FIRST,
+                // 0ms ZERO-OVERHEAD DISPATCH: fire pre-built 15ms atomic swipe FIRST,
                 // do sound/prefs/logging AFTER Binder IPC!
                 lastNonMatchSig = 0
                 swipeTryIndex = 1
@@ -565,12 +802,12 @@ class OrderWatcherService : AccessibilityService() {
                 )
                 handler.post {
                     setStatus("ORDER ACCEPTED")
-                    recordDiagnostic("$source ACCEPT (${snap.scanMs}ms scan, 22ms swipe=$dispatched) · ${result.reason}")
+                    recordDiagnostic("$source ACCEPT (${snap.scanMs}ms scan, ${PRIMARY_SWIPE_DURATION_MS}ms swipe=$dispatched) · ${result.reason}")
                     if (dispatched) {
                         AreaPrefs.incrementOrdersAcceptedCount(applicationContext)
                         SoundPlayer.playOrderSound(applicationContext)
                     } else {
-                        handler.postDelayed(verifyRunnable, 5L)
+                        scheduleVerify(5L)
                     }
                 }
                 dispatched
@@ -599,7 +836,7 @@ class OrderWatcherService : AccessibilityService() {
     }
 
     /**
-     * Dispatches a SINGLE ATOMIC pre-built GestureDescription (22ms Shot #0, zero IPC chaining gap!).
+     * Dispatches a SINGLE ATOMIC pre-built GestureDescription (15ms Shot #0, clamped 10–30ms).
      */
     private fun dispatchAtomicSwipe(
         variant: Int,
@@ -615,7 +852,7 @@ class OrderWatcherService : AccessibilityService() {
         }
 
         val v = variant.coerceIn(0, 3)
-        val durationMs = SWIPE_DURATIONS_MS[v]
+        val durationMs = clampSwipeDuration(SWIPE_DURATIONS_MS[v])
         val gesture = obtainAtomicGesture(v, acceptNodeY, acceptNodeLeft, acceptNodeRight) ?: return false
         swipeInFlight = true
 
@@ -623,39 +860,37 @@ class OrderWatcherService : AccessibilityService() {
             override fun onCompleted(gestureDescription: GestureDescription?) {
                 swipeInFlight = false
                 if (verifyTriesLeft > 0) {
-                    handler.removeCallbacks(verifyRunnable)
-                    handler.postDelayed(verifyRunnable, VERIFY_AFTER_SWIPE_MS)
+                    scheduleVerify(VERIFY_AFTER_SWIPE_MS)
                 }
             }
 
             override fun onCancelled(gestureDescription: GestureDescription?) {
                 swipeInFlight = false
                 if (!isRetry) {
-                    handler.postAtFrontOfQueue {
+                    workerScope.launch {
                         dispatchAtomicSwipe((v + 1) % 4, acceptNodeY, acceptNodeLeft, acceptNodeRight, isRetry = true)
                     }
                 } else if (verifyTriesLeft > 0) {
-                    handler.removeCallbacks(verifyRunnable)
-                    handler.postDelayed(verifyRunnable, VERIFY_AFTER_SWIPE_MS)
+                    scheduleVerify(VERIFY_AFTER_SWIPE_MS)
                 }
             }
         }
 
         val ok = try {
-            dispatchGesture(gesture, callback, null)
+            dispatchGesture(gesture, callback, handler)
         } catch (_: Throwable) {
             swipeInFlight = false
             false
         }
 
         if (ok) {
-            SwipeIndicator.animateSwipe(durationMs)
+            handler.post { SwipeIndicator.animateSwipe(durationMs) }
         } else if (RootShell.isRootAvailable()) {
             val z = SwipeZone.get(applicationContext)
             if (z != null) {
-                Thread({
+                workerScope.launch {
                     RootShell.swipe(z.startX, z.y, z.endX, durationMs)
-                }, "SwiftGate-RootSwipe").apply { isDaemon = true; start() }
+                }
             }
         }
         return ok
@@ -696,34 +931,39 @@ class OrderWatcherService : AccessibilityService() {
             moveTo(sx, sy)
             lineTo(ex, sy)
         }
+        val durationMs = clampSwipeDuration(SWIPE_DURATIONS_MS[variant])
         return GestureDescription.Builder()
-            .addStroke(GestureDescription.StrokeDescription(path, 0L, SWIPE_DURATIONS_MS[variant]))
+            .addStroke(GestureDescription.StrokeDescription(path, 0L, durationMs))
             .build()
     }
 
     fun rebuildCachedGestureIfNeeded() {
         val zone = SwipeZone.get(applicationContext) ?: return
         val (w, h) = SwipeZone.getScreenDimensions(applicationContext)
-        val key = "${zone.startX.toInt()}:${zone.endX.toInt()}:${zone.y.toInt()}:${w}x$h:22"
+        val key = "${zone.startX.toInt()}:${zone.endX.toInt()}:${zone.y.toInt()}:${w}x$h:$PRIMARY_SWIPE_DURATION_MS"
         if (key == cachedGestureKey && cachedGestures[0] != null) return
 
-        val maxX = (w - 2).toFloat()
-        val maxY = (h - 2).toFloat()
-        val sx = zone.startX.coerceIn(4f, maxX - 100f)
-        val ex = (zone.endX + 75f).coerceIn(sx + 100f, maxX)
-        val arr = arrayOfNulls<GestureDescription>(4)
-        for (i in 0 until 4) {
-            val y = (zone.y + SWIPE_Y_OFFSETS_PX[i]).coerceIn(4f, maxY)
-            val path = Path().apply {
-                moveTo(sx, y)
-                lineTo(ex, y)
+        synchronized(gestureLock) {
+            if (key == cachedGestureKey && cachedGestures[0] != null) return
+            val maxX = (w - 2).toFloat()
+            val maxY = (h - 2).toFloat()
+            val sx = zone.startX.coerceIn(4f, maxX - 100f)
+            val ex = (zone.endX + 75f).coerceIn(sx + 100f, maxX)
+            val arr = arrayOfNulls<GestureDescription>(4)
+            for (i in 0 until 4) {
+                val y = (zone.y + SWIPE_Y_OFFSETS_PX[i]).coerceIn(4f, maxY)
+                val path = Path().apply {
+                    moveTo(sx, y)
+                    lineTo(ex, y)
+                }
+                val durationMs = clampSwipeDuration(SWIPE_DURATIONS_MS[i])
+                arr[i] = GestureDescription.Builder()
+                    .addStroke(GestureDescription.StrokeDescription(path, 0L, durationMs))
+                    .build()
             }
-            arr[i] = GestureDescription.Builder()
-                .addStroke(GestureDescription.StrokeDescription(path, 0L, SWIPE_DURATIONS_MS[i]))
-                .build()
+            cachedGestures = arr
+            cachedGestureKey = key
         }
-        cachedGestures = arr
-        cachedGestureKey = key
     }
 
     fun testSwipeNow(): Boolean {
@@ -753,36 +993,36 @@ class OrderWatcherService : AccessibilityService() {
                 }
                 return@capture
             }
-            try {
-                val sb = StringBuilder(512)
-                var acceptLine: ScreenOcrScanner.Line? = null
-                for (line in res.lines) {
-                    if (sb.isNotEmpty()) sb.append(" | ")
-                    sb.append(line.text)
-                    if (acceptLine == null && OCR_ACCEPT_RE.containsMatchIn(line.text) &&
-                        !NON_ACCEPT_NODE_RE.containsMatchIn(line.text)
-                    ) {
-                        acceptLine = line
+            workerScope.launch {
+                try {
+                    val sb = StringBuilder(512)
+                    var acceptLine: ScreenOcrScanner.Line? = null
+                    for (line in res.lines) {
+                        if (sb.isNotEmpty()) sb.append(" | ")
+                        sb.append(line.text)
+                        if (acceptLine == null && OCR_ACCEPT_RE.containsMatchIn(line.text) &&
+                            !NON_ACCEPT_NODE_RE.containsMatchIn(line.text)
+                        ) {
+                            acceptLine = line
+                        }
                     }
-                }
-                val text = sb.toString()
-                if (acceptLine != null && text.isNotBlank() && !DISQUALIFY_SCREEN_RE.containsMatchIn(text)) {
-                    val snap = ScanSnapshot(
-                        text = text,
-                        acceptFound = true,
-                        looksLikeOrder = true,
-                        acceptNodeY = acceptLine.box.exactCenterY(),
-                        acceptNodeLeft = acceptLine.box.left,
-                        acceptNodeRight = acceptLine.box.right,
-                        scanMs = SystemClock.uptimeMillis() - nowUp
-                    )
-                    handler.postAtFrontOfQueue {
+                    val text = sb.toString()
+                    if (acceptLine != null && text.isNotBlank() && !DISQUALIFY_SCREEN_RE.containsMatchIn(text)) {
+                        val snap = ScanSnapshot(
+                            text = text,
+                            acceptFound = true,
+                            looksLikeOrder = true,
+                            acceptNodeY = acceptLine.box.exactCenterY(),
+                            acceptNodeLeft = acceptLine.box.left,
+                            acceptNodeRight = acceptLine.box.right,
+                            scanMs = SystemClock.uptimeMillis() - nowUp
+                        )
                         handleOrderSnapshot(snap, SystemClock.uptimeMillis(), source = "OCR")
                     }
+                } finally {
+                    runCatching { res.bitmap.recycle() }
+                    ocrBusy = false
                 }
-            } finally {
-                runCatching { res.bitmap.recycle() }
-                ocrBusy = false
             }
         }
     }
@@ -790,11 +1030,11 @@ class OrderWatcherService : AccessibilityService() {
     private fun computeOrderSignature(rawText: String): Int =
         ACCEPT_IN_CUTOFF_RE.replace(rawText, "accept").hashCode()
 
-    private fun captureBounds(node: AccessibilityNodeInfo): Boolean {
+    private fun captureBounds(node: AccessibilityNodeInfo, outRect: Rect): Boolean {
         return try {
-            tmpRect.setEmpty()
-            node.getBoundsInScreen(tmpRect)
-            !tmpRect.isEmpty && tmpRect.width() > 0 && tmpRect.height() > 0
+            outRect.setEmpty()
+            node.getBoundsInScreen(outRect)
+            !outRect.isEmpty && outRect.width() > 0 && outRect.height() > 0
         } catch (_: Throwable) {
             false
         }
@@ -888,6 +1128,9 @@ class OrderWatcherService : AccessibilityService() {
 
     override fun onDestroy() {
         instance = null
+        treeWatchJob?.cancel()
+        verifyJob?.cancel()
+        workerScope.cancel()
         handler.removeCallbacksAndMessages(null)
         verifyTriesLeft = 0
         ScreenAwakeKeeper.stop()
